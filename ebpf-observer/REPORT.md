@@ -24,6 +24,19 @@
 - **TODO 6:** `read_totals()` reads key 0 of the per-CPU map and sums all CPUs.
 - Brief comments are added only to code written for this solution, not to the provided support code.
 
+## Beyond the TODOs — Counting `fsync()` calls
+
+We added `fsync_count` to each JSON sample. It tells us how many `fsync()` calls finished during that interval. For example, if a sample shows `"syscall_count": 600` and `"fsync_count": 250`, then 250 of those 600 calls were file syncs.
+
+This helps explain where the syscall activity comes from in the `io-intensive` workload. The shared-memory consumer syncs its log after each update, so we can see how much of its syscall activity comes from syncing the file. The duration histogram groups all syscall types together.
+
+### How long did those file syncs take?
+
+We added `fsync_duration_histogram` to show how long the `fsync()` calls took in each sample. For example, `[0, 0, 2, 6, 2]` means we saw 10 file syncs, and two took at least 10 ms. That helps us see whether file syncs are behind some of the slower calls in the I/O workload.
+
+Status: merged and built. Not yet run; the result files below were recorded without these two fields.
+The syscall number used (74) is for x86-64, and `fdatasync` is not counted.
+
 ## Runs
 
 - Test process (Python loop: one failing `stat`, then `sleep(0.01)`), observer attached by PID:

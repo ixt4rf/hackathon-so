@@ -41,10 +41,14 @@ static void stats_add(struct syscall_stats *dst,
 {
 	int b;
 
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+	/* Merge both histograms across CPUs. */
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++) {
 		dst->duration_hist[b] += src->duration_hist[b];
+		dst->fsync_duration_hist[b] += src->fsync_duration_hist[b];
+	}
 
 	dst->errors += src->errors;
+	dst->fsync_count += src->fsync_count;
 	dst->unmatched_exits += src->unmatched_exits;
 	dst->start_failures += src->start_failures;
 }
@@ -56,11 +60,15 @@ static void stats_sub(struct syscall_stats *dst,
 	int b;
 
 	// subtract each field between two syscall_stats structs to get interval reading
-	/* The kernel counters never reset: subtract the previous reading. */
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+	/* The kernel counters never reset: subtract the previous reading, for both histograms. */
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++) {
 		dst->duration_hist[b] -= src->duration_hist[b];
+		dst->fsync_duration_hist[b] -= src->fsync_duration_hist[b];
+	}
 
 	dst->errors -= src->errors;
+	/* Keep only fsync calls from this interval. */
+	dst->fsync_count -= src->fsync_count;
 	dst->unmatched_exits -= src->unmatched_exits;
 	dst->start_failures -= src->start_failures;
 }
@@ -96,6 +104,8 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)time(NULL), pid);
 	printf(",\"syscall_count\":%llu", calls);
 	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
+	/* Print the interval count as a JSON field. */
+	printf(",\"fsync_count\":%llu", (unsigned long long)s->fsync_count);
 	printf(",\"unmatched_exits\":%llu",
 		   (unsigned long long)s->unmatched_exits);
 	printf(",\"start_failures\":%llu",
@@ -104,6 +114,12 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 		printf("%s%llu", b ? "," : "",
 			   (unsigned long long)s->duration_hist[b]);
+
+	/* Print the fsync duration buckets for this interval. */
+	printf("],\"fsync_duration_histogram\":[");
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		printf("%s%llu", b ? "," : "",
+			   (unsigned long long)s->fsync_duration_hist[b]);
 	printf("]}\n");
 	fflush(stdout);
 }
