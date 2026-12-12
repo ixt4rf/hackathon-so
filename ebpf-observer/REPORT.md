@@ -109,7 +109,8 @@ Retest of the 200 MB busy/sleep process: `cpu_percent` 45-50, `cpu_time_ms` +500
 The interrupt check reads `__preempt_count` and works on x86 only; elsewhere interrupts would be blamed on the running process.
 Tested with a parent writing to a pipe every 10 ms and its child reading: the reader was woken by the writer's PID
 (`via: task`, 89-99 per sample, matching its context switches), and the writer by `interrupt` (87-94, its `sleep` timer).
-`wakeups_lost` was 0. Not yet tested on the workloads; `softirq` entries have not been observed.
+`wakeups_lost` was 0. On the workloads it names the `io-intensive shm` consumer as the waker of the producer, and the
+ext4 journal thread as the waker of the `io-intensive` consumers (see the analysis). `softirq` entries are rare there.
 
 ## Bonus metric: runnable delay
 
@@ -171,67 +172,94 @@ syscalls by duration, metrics over time per workload (syscalls, `fsync`, CPU, RS
   ```json
   {"timestamp":1797065095,"pid":17728,"syscall_count":174,"syscall_errors":87,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[75,11,1,0,87]}
   ```
-- All 18 `run.sh` combinations (2026-12-12, 4 CPUs), one run each, all with the paused start, so counts include process
-  startup (`exec`, dynamic loading), which dominates the short `market-data` runs. Totals over all samples of a run;
-  columns after `errors` are the histogram buckets; `CPU s` is the last `cpu_time_ms`. `start_failures` was 0 everywhere,
-  and `rss_bytes` stayed under 2 MiB. These runs were recorded before runnable delay, the per-syscall breakdown and
-  `woken_by` existed.
+- All 18 combinations, run with `./run_all.sh` (2026-12-12, 4 CPUs), one run each, all with the paused start, so counts
+  include process startup (`execve`, library loading), which dominates the short `market-data` runs. Totals over all
+  samples of a run; columns after `errors` are the syscall duration buckets; `CPU s` is the last `cpu_time_ms`; `Wait ms`
+  is the total runnable delay. In every run `start_failures`, `syscalls_lost` and `wakeups_lost` were 0, the per-syscall
+  counts add up exactly to `syscall_count`, and `rss_bytes` stayed under 2 MiB.
 
-| Workload, IPC, role | Samples | Syscalls | Errors | <10us | <100us | <1ms | <10ms | >=10ms | fsync | Ctx switches | CPU s |
-| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
-| io-intensive shm consumer | 28 | 32072 | 2 | 4323 | 16592 | 1155 | 10000 | 2 | 10001 | 23927 | 2.57 |
-| io-intensive shm producer | 28 | 22023 | 4 | 11862 | 76 | 205 | 9857 | 23 | 0 | 12056 | 0.15 |
-| io-intensive unix consumer | 26 | 30110 | 2 | 10576 | 8767 | 765 | 9999 | 3 | 10001 | 20243 | 1.79 |
-| io-intensive unix producer | 25 | 10140 | 3 | 10069 | 10 | 13 | 0 | 48 | 0 | 55 | 0.02 |
-| io-intensive net consumer | 26 | 30112 | 2 | 10634 | 8541 | 936 | 10001 | 0 | 10001 | 19587 | 2.04 |
-| io-intensive net producer | 23 | 10139 | 2 | 10125 | 8 | 5 | 0 | 1 | 0 | 4 | 0.01 |
-| cpu-intensive shm consumer | 11 | 43 | 2 | 39 | 3 | 1 | 0 | 0 | 0 | 266 | 99.68 |
-| cpu-intensive shm producer | 30 | 43 | 2 | 39 | 3 | 1 | 0 | 0 | 0 | 44 | 88.66 |
-| cpu-intensive unix consumer | 22 | 51 | 2 | 36 | 12 | 2 | 0 | 1 | 0 | 215 | 11.59 |
-| cpu-intensive unix producer | 21 | 57 | 3 | 46 | 7 | 3 | 0 | 1 | 0 | 171 | 10.01 |
-| cpu-intensive net consumer | 4 | 10042 | 2 | 9963 | 76 | 2 | 1 | 0 | 0 | 34 | 11.42 |
-| cpu-intensive net producer | 10 | 10046 | 2 | 9902 | 135 | 8 | 0 | 1 | 0 | 129 | 9.98 |
-| market-data shm consumer | 1 | 43 | 2 | 40 | 2 | 1 | 0 | 0 | 0 | 1 | 0.00 |
-| market-data shm producer | 2 | 48 | 2 | 45 | 2 | 1 | 0 | 0 | 0 | 1 | 0.00 |
-| market-data unix consumer | 1 | 142 | 2 | 138 | 3 | 1 | 0 | 0 | 0 | 2 | 0.00 |
-| market-data unix producer | 2 | 152 | 3 | 147 | 3 | 1 | 0 | 1 | 0 | 2 | 0.00 |
-| market-data net consumer | 1 | 142 | 2 | 137 | 1 | 4 | 0 | 0 | 0 | 4 | 0.00 |
-| market-data net producer | 2 | 151 | 2 | 146 | 3 | 1 | 0 | 1 | 0 | 104 | 0.00 |
+| Workload, IPC, role | Samples | Syscalls | Errors | <10us | <100us | <1ms | <10ms | >=10ms | fsync | Ctx switches | CPU s | Wait ms |
+| --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
+| io-intensive shm consumer | 24 | 32844 | 2 | 6413 | 16036 | 394 | 10000 | 1 | 10001 | 23696 | 2.60 | 229.3 |
+| io-intensive shm producer | 26 | 22182 | 36 | 10429 | 30 | 1824 | 9897 | 2 | 0 | 12124 | 0.12 | 383.5 |
+| io-intensive unix consumer | 24 | 30110 | 2 | 10337 | 9048 | 725 | 10000 | 0 | 10001 | 19989 | 1.76 | 222.0 |
+| io-intensive unix producer | 24 | 10140 | 3 | 10031 | 4 | 57 | 0 | 48 | 0 | 50 | 0.05 | 4.3 |
+| io-intensive net consumer | 25 | 30112 | 2 | 10654 | 8114 | 1344 | 9998 | 2 | 10001 | 19869 | 2.03 | 344.7 |
+| io-intensive net producer | 26 | 10139 | 2 | 10131 | 5 | 2 | 0 | 1 | 0 | 2 | 0.01 | 0.1 |
+| cpu-intensive shm consumer | 10 | 43 | 2 | 39 | 2 | 2 | 0 | 0 | 0 | 109 | 103.25 | 51.6 |
+| cpu-intensive shm producer | 5 | 43 | 2 | 39 | 3 | 1 | 0 | 0 | 0 | 41 | 84.56 | 5.2 |
+| cpu-intensive unix consumer | 16 | 51 | 2 | 43 | 6 | 1 | 0 | 1 | 0 | 145 | 11.03 | 31.2 |
+| cpu-intensive unix producer | 5 | 57 | 3 | 44 | 10 | 2 | 0 | 1 | 0 | 6 | 8.62 | 0.8 |
+| cpu-intensive net consumer | 13 | 10042 | 2 | 9992 | 43 | 6 | 1 | 0 | 0 | 217 | 12.35 | 21.1 |
+| cpu-intensive net producer | 11 | 10046 | 2 | 10017 | 24 | 4 | 0 | 1 | 0 | 100 | 11.18 | 9.2 |
+| market-data shm consumer | 1 | 43 | 2 | 40 | 2 | 1 | 0 | 0 | 0 | 1 | 0.00 | 0.0 |
+| market-data shm producer | 2 | 48 | 2 | 46 | 1 | 1 | 0 | 0 | 0 | 2 | 0.00 | 0.2 |
+| market-data unix consumer | 1 | 142 | 2 | 138 | 1 | 3 | 0 | 0 | 0 | 4 | 0.00 | 0.3 |
+| market-data unix producer | 2 | 152 | 3 | 147 | 2 | 2 | 0 | 1 | 0 | 2 | 0.00 | 0.1 |
+| market-data net consumer | 1 | 142 | 2 | 134 | 5 | 3 | 0 | 0 | 0 | 42 | 0.00 | 0.6 |
+| market-data net producer | 2 | 151 | 2 | 147 | 2 | 1 | 0 | 1 | 0 | 105 | 0.00 | 1.0 |
+
+Top 3 syscalls and main wakers per run (`run.sh` itself, which resumes the paused process once, is left out):
+
+| Workload, IPC, role | Top syscalls | Woken by |
+| --- | --- | --- |
+| io-intensive shm consumer | `futex` 12733, `write` 10066, `fsync` 10001 | jbd2/sda2-8 (task) 10001, interrupt 7580 |
+| io-intensive shm producer | `futex` 22046, `write` 66, `read` 26 | io-shm-consumer (task) 12114 |
+| io-intensive unix consumer | `write` 10066, `recvfrom` 10001, `fsync` 10001 | jbd2/sda2-8 (task) 10000, interrupt 9702 |
+| io-intensive unix producer | `sendto` 10000, `write` 66, `read` 26 | io-unix-consume (task) 48 |
+| io-intensive net consumer | `write` 10066, `recvfrom` 10003, `fsync` 10001 | jbd2/sda2-8 (task) 10000, interrupt 9333 |
+| io-intensive net producer | `sendto` 10000, `write` 66, `read` 26 | io-net-consumer (softirq) 1 |
+| cpu-intensive shm consumer | `mmap` 9, `brk` 3, `close` 3 | - |
+| cpu-intensive shm producer | `mmap` 9, `close` 3, `rt_sigaction` 3 | - |
+| cpu-intensive unix consumer | `readv` 10, `mmap` 8, `mprotect` 3 | cpuint-unix-pro (task) 1 |
+| cpu-intensive unix producer | `writev` 10, `mmap` 8, `close` 4 | cpuint-unix-con (task) 1 |
+| cpu-intensive net consumer | `recvfrom` 10001, `mmap` 8, `rt_sigaction` 3 | cpuint-net-prod (softirq) 3 |
+| cpu-intensive net producer | `sendto` 10000, `mmap` 8, `close` 4 | cpuint-net-cons (softirq) 1 |
+| market-data shm consumer | `mmap` 9, `fstat` 3, `rt_sigaction` 3 | - |
+| market-data shm producer | `mmap` 9, `fstat` 4, `openat` 4 | - |
+| market-data unix consumer | `recvfrom` 101, `mmap` 8, `rt_sigaction` 3 | md-unix-produce (task) 1 |
+| market-data unix producer | `sendto` 100, `mmap` 8, `close` 5 | md-unix-consume (task) 1 |
+| market-data net consumer | `recvfrom` 101, `mmap` 8, `rt_sigaction` 3 | md-net-producer (softirq) 41 |
+| market-data net producer | `sendto` 100, `mmap` 8, `close` 5 | md-net-consumer (softirq) 1 |
 
 ### Limits of these runs
 
 - The `cpu-intensive` variants are not the same amount of work: `shm` computes 50000 values with batch 5000,
   `unix` and `net` 10000 values with batch 3000.
-- Some samples in `cpu-intensive shm` runs are up to 44 s apart instead of 1 s. Cause unknown; `io-intensive` runs were within 2 s.
+- Some samples in `cpu-intensive shm` runs are up to 65 s apart instead of 1 s. Cause unknown; the other runs were
+  within 2 s (8 s once). Per-sample values across such a gap cover the whole gap.
+- Which syscalls returned errors is not recorded per syscall.
 
 ## Analysis
 
-The runs in the table predate the per-syscall breakdown, so apart from `fsync`, which calls are made is inferred from the
-workload sources.
+Syscall names come from the per-syscall breakdown; *why* a program makes them comes from the workload sources.
 
 ### 1. Which IPC mechanism makes the most system calls? Why?
 
 It depends on how the program uses it:
 
-- **`cpu-intensive`:** `net`, about 10040 per side, one `send`/`recv` per value.
-  `unix` batches all values into one `writev`/`readv` (51-57 calls in total), and `shm` needs almost none (43, mostly startup).
-- **`io-intensive`:** the `shm` consumer made the most (32072, against about 30110 for `unix` and `net`).
-  All three consumers `write` and `fsync` once per message (10001 `fsync` calls measured in each). The sockets add one `recv`
-  per message; `shm` adds `futex` calls when the mutex or condition variable has to sleep or wake the other side.
-- **`market-data`:** 100 updates. The socket variants make 142-152 calls per side, `shm` only 43-48.
-  The difference of about 100 matches one `send`/`recv` per update, while `shm` copies updates through memory.
+- **`cpu-intensive`:** `net`, about 10040 per side: 10000 `sendto` on one side and 10001 `recvfrom` on the other, one per
+  value. `unix` sends in batches (10 `writev` and 10 `readv`, 51-57 calls in total), and `shm` makes only the 43 calls of
+  starting up.
+- **`io-intensive`:** the `shm` consumer made the most (32844, against about 30110 for `unix` and `net`). All three
+  consumers make about 10000 `write` and 10001 `fsync`. The socket consumers add 10001-10003 `recvfrom`; the `shm`
+  consumer adds 12733 `futex` instead, to wait for and wake the producer.
+- **`market-data`:** 100 updates. The socket variants make 142-152 calls per side, `shm` only 43-48. The difference is
+  exactly the 100 `sendto` and 101 `recvfrom` (100 updates plus the end of the stream).
 
 ![Total syscalls per run](report-artefacts/plots/totals.png)
 
 ### 2. Why does the `shm` variant behave differently from the socket ones?
 
-With sockets every transfer goes through the kernel, so it is at least one syscall on each side (per message or per batch).
-With `shm` the data is copied through mapped memory and the kernel is involved only for synchronisation:
+With sockets every transfer is a syscall on each side. With `shm` the data moves through mapped memory and the kernel is
+needed only to wait:
 
-- `cpu-intensive` uses a mutex and the consumer polls in a loop, so it uses a lot of CPU but makes almost no syscalls.
-- `io-intensive` uses condition variables, so a side that has to wait sleeps in `futex`. The `shm` producer has 9857 calls of
-  1-10 ms and about 12000 context switches, consistent with waiting for the consumer's `fsync`. The socket producers
-  send without waiting (55 and 4 context switches).
+- `cpu-intensive` uses a mutex and the consumer polls in a loop, so it never needs the kernel: 43 syscalls, but about
+  100 s of CPU time.
+- `io-intensive` uses condition variables. The `shm` producer made 22046 `futex` calls and was woken by the consumer
+  12114 times, so it spends its time waiting for the consumer (about 9900 waits of 1-10 ms, one consumer `fsync` each).
+  The observer found this link by itself: no syscall names the other process, only `woken_by` does. The socket producers
+  hardly wait (2 and 50 context switches), because the socket buffers absorb their messages.
 
 ### 3. How does the histogram change between `cpu-intensive` and `io-intensive`?
 
@@ -242,11 +270,14 @@ With `shm` the data is copied through mapped memory and the kernel is involved o
 ![io-intensive over time](report-artefacts/plots/timeline-io-intensive.png)
 
 - **`cpu-intensive`:** the time is spent computing in user space (CPU at 100%). There are few syscalls (except `net`) and
-  almost all are below 100 us.
-- **`io-intensive`:** many syscalls, in two groups: short ones below 100 us, and about 10000 per consumer in the 1-10 ms bucket.
-  The `fsync` histogram confirms these are the `fsync` calls: 9997-10000 of 10001 took 1-10 ms. The consumers spend most of
-  their time waiting for the disk (CPU peaks at 9-12%, about 2 context switches per message).
-  The `unix` producer has 48 calls of 10 ms or more, probably `send` blocking on a full buffer.
+  almost all take under 10 us.
+- **`io-intensive`:** many syscalls, in two groups: short ones under 100 us, and about 10000 per consumer of 1-10 ms.
+  The `fsync` histogram shows these are the `fsync` calls: 9998-10000 of 10001 took 1-10 ms.
+  `woken_by` shows what each `fsync` waits for: every consumer was woken about 10000 times by `jbd2/sda2-8`, the ext4
+  journal thread, which commits the data to disk, plus 7500-9700 interrupts. The consumers mostly wait (CPU at most 11-18%,
+  about 2 context switches per message).
+- The `unix` producer has 48 calls of 10 ms or more and was woken 48 times by the consumer: `sendto` blocking on a full
+  socket buffer until the consumer reads.
 
 ## Project overview
 

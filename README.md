@@ -81,15 +81,16 @@ One run of each of the 18 combinations on a 4-CPU VM. The charts are drawn by `e
 
 ![Total syscalls per run](ebpf-observer/report-artefacts/plots/totals.png)
 
-It depends on how the program uses it. In `cpu-intensive`, `net` makes one `send`/`recv` per value (about 10000), `unix`
-batches everything (51-57 calls) and `shm` needs almost none (43, mostly startup). In `market-data`, the socket variants
-make about 100 calls more than `shm`, one per update, because `shm` copies updates through memory.
+It depends on how the program uses it, and the per-syscall breakdown shows exactly which calls. In `cpu-intensive`,
+`net` makes 10000 `sendto` and 10001 `recvfrom`, one per value; `unix` sends in batches (10 `writev`/`readv`, 51-57 calls
+in total); `shm` makes only the 43 calls of starting up. In `market-data`, the socket variants make exactly 100 `sendto`
+and 101 `recvfrom` more than `shm`, which copies updates through memory.
 
 ### How long do the syscalls take?
 
 ![Share of syscalls by duration](ebpf-observer/report-artefacts/plots/durations.png)
 
-`io-intensive` consumers have a large group of 1-10 ms calls. The `fsync` histogram shows what they are: 9997-10000 of
+`io-intensive` consumers have a large group of 1-10 ms calls. The `fsync` histogram shows what they are: 9998-10000 of
 the 10001 `fsync` calls in each consumer took 1-10 ms.
 
 ### Computing or waiting?
@@ -100,41 +101,55 @@ the 10001 `fsync` calls in each consumer took 1-10 ms.
 
 ![io-intensive over time](ebpf-observer/report-artefacts/plots/timeline-io-intensive.png)
 
-`io-intensive` consumers peak at only 9-12% CPU and switch out about twice per message: they mostly wait for the disk.
-The `shm` producer switched out about 12000 times, against 55 or fewer for the socket producers, consistent with waiting
-on a condition variable.
+`io-intensive` consumers peak at only 11-18% CPU and switch out about twice per message: they mostly wait for the disk.
+
+### Who is each process waiting for?
+
+`woken_by` records who wakes the observed process, and found two dependencies on its own:
+
+- Every `io-intensive` consumer was woken about 10000 times, once per `fsync`, by `jbd2/sda2-8`: the ext4 journal thread
+  that commits the data to disk.
+- The `io-intensive shm` producer made 22046 `futex` calls and was woken 12114 times by the consumer. Over shared memory no
+  syscall names the other process; only the wake-ups reveal it. In one second it spent 999 ms inside `futex`:
+
+```json
+{"cpu_percent":0.4,"context_switches":388,"syscall_count":773,"woken_by":[{"pid":45780,"name":"io-shm-consumer","via":"task","count":388}],"syscalls":[{"name":"futex","count":769,"time_ms":998.603},{"name":"write","count":3,"time_ms":0.008},{"name":"read","count":1,"time_ms":0.006}]}
+```
+
+(a shortened line from `report-artefacts/results/io-intensive-shm-producer.json`)
 
 ## End state
 
 | Feature | State |
 | --- | --- |
-| Syscall count, errors, duration histogram (TODO 1-6) | done, tested; thread exit cleanup (TODO 4) loads but has no dedicated test |
+| Syscall count, errors, duration histogram (TODO 1-6) | done, tested; thread exit cleanup (TODO 4) has no dedicated test |
 | `fsync` count and durations | done; x86-64 only, `fdatasync` not counted |
 | CPU time and utilisation | done, tested |
 | RSS | done, tested; approximate (per-CPU remainders ignored) |
 | Context switches | done, tested |
 | `run.sh` with paused start, results for all 18 combinations | done |
 | Plots and summary table | done; needs `python3-matplotlib` |
-| Runnable delay, per-syscall breakdown, who woke the process (`woken_by`) | loads and reports; runnable delay not yet checked against a known delay |
+| Per-syscall breakdown | done; counts add up exactly to `syscall_count` in all 18 runs |
+| Who woke the process (`woken_by`) | done, tested; interrupt detection is x86 only |
+| Runnable delay | reports on all runs; not yet checked against a known delay |
 | Observer overhead (`measure_overhead.py`) | measured on stress tests: 2.4x the run time for syscalls; context switching +31% on one CPU, 3x across CPUs |
 | Off-CPU time, migrations, page faults, I/O, block latency, thread events | not implemented |
 
 Each output line looks like this:
 
 ```json
-{"timestamp":1797074717,"pid":14352,"cpu_time_ms":861,"cpu_percent":50.2,"rss_bytes":220049408,"context_switches":1,"syscall_count":1,"syscall_errors":0,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,1],"fsync_duration_histogram":[0,0,0,0,0]}
+{"timestamp":1797081158,"pid":45770,"cpu_time_ms":22,"cpu_percent":0.4,"rss_bytes":1789952,"context_switches":388,"runnable_delay_ms":14.988,"runnable_delay_histogram":[171,191,26,0,0],"syscall_count":773,"syscall_errors":0,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[385,2,5,381,0],"fsync_duration_histogram":[0,0,0,0,0],"woken_by":[{"pid":45780,"name":"io-shm-consumer","via":"task","count":388}],"syscalls":[{"nr":202,"name":"futex","count":769,"time_ms":998.603},{"nr":1,"name":"write","count":3,"time_ms":0.008},{"nr":0,"name":"read","count":1,"time_ms":0.006}],"syscalls_lost":0,"wakeups_lost":0}
 ```
 
 ### Known limits
 
 - A thread already running when the observer attaches has its CPU time counted only from its next switch-in.
 - RSS stays 0 until the process is first switched out.
-- Some samples in `cpu-intensive shm` runs are up to 44 s apart instead of 1 s. The cause is unknown; per-sample values
+- Some samples in `cpu-intensive shm` runs are up to 65 s apart instead of 1 s. The cause is unknown; per-sample values
   across such a gap look like spikes.
 - The `cpu-intensive` variants do different amounts of work, so their totals are not directly comparable.
 - The observer is expensive on kernel-heavy programs: about 0.2 us per syscall in `dd`, a pipe ping-pong took 31% longer on one
   CPU and 3x as long across CPUs (the mechanism was not established).
-- The saved results and charts were recorded before runnable delay, `syscalls` and `woken_by` were added.
 
 ## Build and run
 
