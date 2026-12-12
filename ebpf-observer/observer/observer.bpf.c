@@ -1,5 +1,6 @@
 #include "vmlinux.h"
 #include <bpf/bpf_helpers.h>
+#include <bpf/bpf_tracing.h>
 #include "observer.h"
 
 #define NSEC_PER_USEC 1000ULL
@@ -135,5 +136,51 @@ int on_thread_exit(void *ctx)
 	/* exit() never returns, so its saved entry would stay in the map. */
 	if (is_target(id))
 		bpf_map_delete_elem(&syscall_start, &id);
+	return 0;
+}
+
+/* When the target thread now on this CPU was switched in; 0 if none is. */
+struct {
+	__uint(type, BPF_MAP_TYPE_PERCPU_ARRAY);
+	__uint(max_entries, 1);
+	__type(key, __u32);
+	__type(value, __u64);
+} running_since SEC(".maps");
+
+/* Resident pages of the target, as of its last switch-out. */
+__u64 rss_pages;
+
+/* CPU time and RSS. tp_btf gives the next task, so its process is known. */
+SEC("tp_btf/sched_switch")
+int BPF_PROG(on_sched_switch, bool preempt, struct task_struct *prev,
+	     struct task_struct *next)
+{
+	__u64 now = bpf_ktime_get_ns();
+	struct syscall_stats *s = this_cpu_stats();
+	struct mm_struct *mm;
+	__u32 zero = 0;
+	__u64 *since;
+	__s64 pages;
+
+	since = bpf_map_lookup_elem(&running_since, &zero);
+	if (!s || !since)
+		return 0;
+
+	/* shortcut: a thread already running at attach counts from its next switch-in. */
+	if (*since)
+		s->cpu_time_ns += now - *since;
+	*since = next->tgid == target_tgid ? now : 0;
+
+	if (prev->tgid != target_tgid)
+		return 0;
+	/* An exiting thread has no mm: keep the last value. */
+	mm = prev->mm;
+	if (!mm)
+		return 0;
+	/* shortcut: ignores the per-CPU remainders, so it can be off by some pages. */
+	pages = mm->rss_stat[MM_FILEPAGES].count +
+		mm->rss_stat[MM_ANONPAGES].count +
+		mm->rss_stat[MM_SHMEMPAGES].count;
+	rss_pages = pages > 0 ? pages : 0;
 	return 0;
 }

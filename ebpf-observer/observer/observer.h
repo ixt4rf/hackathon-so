@@ -18,6 +18,8 @@ struct syscall_stats {
 	__u64 unmatched_exits;
 	/* Entry timestamps that could not be stored. */
 	__u64 start_failures;
+	/* Time target threads spent on a CPU, up to their last switch-out. */
+	__u64 cpu_time_ns;
 };
 
 #endif /* OBSERVER_H */

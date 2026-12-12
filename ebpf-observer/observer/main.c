@@ -51,6 +51,7 @@ static void stats_add(struct syscall_stats *dst,
 	dst->fsync_count += src->fsync_count;
 	dst->unmatched_exits += src->unmatched_exits;
 	dst->start_failures += src->start_failures;
+	dst->cpu_time_ns += src->cpu_time_ns;
 }
 
 /* TODO 5: turn two cumulative readings into the counts for one interval. */
@@ -93,7 +94,38 @@ static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 	return 0;
 }
 
-static void print_sample(pid_t pid, const struct syscall_stats *s)
+static __u64 monotonic_ns(void)
+{
+	struct timespec ts;
+
+	/* Same clock as bpf_ktime_get_ns(). */
+	clock_gettime(CLOCK_MONOTONIC, &ts);
+	return ts.tv_sec * 1000000000ULL + ts.tv_nsec;
+}
+
+/* Add the time of target threads that are on a CPU right now. */
+static int add_running(const struct bpf_map *map, __u64 *since, int ncpus,
+		       __u64 *cpu_ns)
+{
+	__u32 zero = 0;
+	__u64 now;
+	int cpu;
+	int err;
+
+	err = bpf_map__lookup_elem(map, &zero, sizeof(zero), since,
+				   ncpus * sizeof(*since), 0);
+	if (err)
+		return err;
+
+	now = monotonic_ns();
+	for (cpu = 0; cpu < ncpus; cpu++)
+		if (since[cpu] && now > since[cpu])
+			*cpu_ns += now - since[cpu];
+	return 0;
+}
+
+static void print_sample(pid_t pid, const struct syscall_stats *s,
+			 __u64 cpu_ns, double cpu_percent, __u64 rss_bytes)
 {
 	unsigned long long calls = 0;
 	int b;
@@ -102,6 +134,9 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 		calls += s->duration_hist[b];
 
 	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)time(NULL), pid);
+	printf(",\"cpu_time_ms\":%llu", (unsigned long long)(cpu_ns / 1000000));
+	printf(",\"cpu_percent\":%.1f", cpu_percent);
+	printf(",\"rss_bytes\":%llu", (unsigned long long)rss_bytes);
 	printf(",\"syscall_count\":%llu", calls);
 	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
 	/* Print the interval count as a JSON field. */
@@ -129,6 +164,10 @@ int main(int argc, char **argv)
 	struct syscall_stats prev = {0}, cur, delta;
 	struct syscall_stats *percpu = NULL;
 	struct observer_bpf *skel = NULL;
+	__u64 cpu_ns, prev_cpu_ns = 0;
+	__u64 now, prev_ns;
+	__u64 *since = NULL;
+	long page_size = sysconf(_SC_PAGESIZE);
 	int ret = 1;
 	int ncpus;
 	pid_t pid;
@@ -147,7 +186,8 @@ int main(int argc, char **argv)
 	}
 
 	percpu = calloc(ncpus, sizeof(*percpu));
-	if (!percpu) {
+	since = calloc(ncpus, sizeof(*since));
+	if (!percpu || !since) {
 		perror("calloc");
 		goto out;
 	}
@@ -172,12 +212,17 @@ int main(int argc, char **argv)
 	signal(SIGTERM, on_signal);
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
 
+	prev_ns = monotonic_ns();
 	while (!stopping) {
 		sleep(SAMPLE_INTERVAL_SEC);
 		if (stopping)
 			break; /* don't emit a partial interval */
 
 		err = read_totals(skel->maps.stats, percpu, ncpus, &cur);
+		cpu_ns = cur.cpu_time_ns;
+		if (!err)
+			err = add_running(skel->maps.running_since, since,
+					  ncpus, &cpu_ns);
 		if (err) {
 			fprintf(stderr, "Failed to read stats: %s\n",
 				strerror(-err));
@@ -186,12 +231,21 @@ int main(int argc, char **argv)
 		delta = cur;
 		stats_sub(&delta, &prev);
 		prev = cur;
-		print_sample(pid, &delta);
+		/* The two maps are read at slightly different times: never go back. */
+		if (cpu_ns < prev_cpu_ns)
+			cpu_ns = prev_cpu_ns;
+		now = monotonic_ns();
+		print_sample(pid, &delta, cpu_ns,
+			     100.0 * (cpu_ns - prev_cpu_ns) / (now - prev_ns),
+			     skel->bss->rss_pages * page_size);
+		prev_cpu_ns = cpu_ns;
+		prev_ns = now;
 	}
 	ret = 0;
 
 out:
 	observer_bpf__destroy(skel);
 	free(percpu);
+	free(since);
 	return ret;
 }

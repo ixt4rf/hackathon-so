@@ -45,8 +45,24 @@ so `fsync` accounts for all 7504 calls in the 1-10 ms bucket.
 The run has about 7500 of the 10000 messages, probably because the observer attached late (`sudo` waited for a password). The other result files were recorded without the two `fsync` fields.
 The syscall number used (74) is for x86-64, and `fdatasync` is not counted.
 
+## Bonus metrics: CPU time and RSS
+
+Tested with a process holding 200 MB, busy 0.5 s and asleep 0.5 s in a loop:
+`cpu_percent` stayed around 50, `cpu_time_ms` grew by about 500 per sample, and `rss_bytes` (220,049,408) was within 112 KiB of `ps` (215,000 KiB).
+
+```json
+{"timestamp":1797074717,"pid":14352,"cpu_time_ms":861,"cpu_percent":50.2,"rss_bytes":220049408,"syscall_count":1,"syscall_errors":0,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,1],"fsync_duration_histogram":[0,0,0,0,0]}
+```
+
+- `cpu_time_ms` (since attach) and `cpu_percent` (per interval, `CLOCK_MONOTONIC`): the `sched_switch` program adds each target slice when it ends.
+  At each sample, `main.c` also adds the time of target threads still on a CPU.
+- `rss_bytes`: file, anonymous and shared memory pages from `task->mm->rss_stat`, saved when a target thread is switched out.
+- Limits: a thread already running at attach counts from its next switch-in; RSS is 0 until the first switch-out and ignores per-CPU remainders.
+
 ## Runs
 
+- `run.sh` now starts the observed process paused, attaches the observer, then resumes it, so short runs are not missed.
+  Counts include process startup (`exec`, dynamic loading). Confirmed with `market-data unix consumer`; the other runs below predate the change.
 - Test process (Python loop: one failing `stat`, then `sleep(0.01)`), observer attached by PID:
   - The programs loaded and attached, and `start_failures` stayed 0.
   - 150-226 syscalls per line, half of them errors: one `stat` and one sleep per loop iteration.
@@ -67,20 +83,24 @@ The syscall number used (74) is for x86-64, and `fdatasync` is not counted.
 | io-intensive unix consumer | 27 | 30053 | 0 | 10260 | 9158 | 640 | 9986 | 9 |
 | io-intensive unix producer | 25 | 9815 | 0 | 9745 | 16 | 8 | 0 | 46 |
 | io-intensive net consumer | 26 | 30060 | 0 | 10659 | 9021 | 384 | 9995 | 1 |
-| io-intensive net producer | 26 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| io-intensive net producer (paused start) | 22 | 10139 | 2 | 10110 | 19 | 8 | 1 | 1 |
 | cpu-intensive shm consumer | 20 | 8 | 1 | 5 | 3 | 0 | 0 | 0 |
 | cpu-intensive shm producer | 31 | 7 | 1 | 4 | 2 | 0 | 1 | 0 |
 | cpu-intensive unix consumer | 18 | 15 | 1 | 5 | 10 | 0 | 0 | 0 |
 | cpu-intensive unix producer | 5 | 15 | 0 | 4 | 10 | 0 | 1 | 0 |
 | cpu-intensive net consumer | 5 | 9994 | 1 | 9930 | 63 | 1 | 0 | 0 |
 | cpu-intensive net producer | 7 | 9982 | 0 | 9943 | 38 | 1 | 0 | 0 |
-| market-data (all 6) | 1 | 0 | 0 | 0 | 0 | 0 | 0 | 0 |
+| market-data shm consumer (paused start) | 1 | 43 | 2 | 41 | 1 | 1 | 0 | 0 |
+| market-data shm producer (paused start) | 2 | 48 | 2 | 44 | 2 | 2 | 0 | 0 |
+| market-data unix consumer (paused start) | 1 | 142 | 2 | 138 | 2 | 2 | 0 | 0 |
+| market-data unix producer (paused start) | 2 | 152 | 3 | 147 | 3 | 1 | 0 | 1 |
+| market-data net consumer (paused start) | 1 | 142 | 2 | 138 | 1 | 3 | 0 | 0 |
+| market-data net producer (paused start) | 2 | 151 | 2 | 147 | 2 | 1 | 0 | 1 |
 
 ### Limits of these runs
 
-- The observer attaches after the workload has started, so the first syscalls are missing.
-- `market-data` reads only 100 updates and has no data: most likely it finishes before the observer attaches.
-  The same probably explains the zeros for `io-intensive net producer` (its sends fit in the socket buffer).
+- Rows without "paused start" were observed after the workload had started, so their first syscalls are missing.
+- "Paused start" rows include process startup (`exec`, dynamic loading), which dominates the short `market-data` runs.
 - The `cpu-intensive` variants are not the same amount of work: `shm` computes 50000 values with batch 5000,
   `unix` and `net` 10000 values with batch 3000.
 - Some samples in `cpu-intensive` runs are up to 50 s apart instead of 1 s. Cause unknown; `io-intensive` runs were within 2 s.
@@ -98,7 +118,8 @@ It depends on how the program uses it:
 - **`io-intensive`:** the `shm` consumer made the most (33300, against about 30000 for `unix` and `net`).
   All three consumers `write` and `fsync` once per message. The sockets add one `recv` per message;
   `shm` adds `futex` calls when the mutex or condition variable has to sleep or wake the other side.
-- **`market-data`:** no data.
+- **`market-data`:** 100 updates. The socket variants make 142-152 calls per side, `shm` only 43-48.
+  The difference of about 100 matches one `send`/`recv` per update, while `shm` copies updates through memory.
 
 ### 2. Why does the `shm` variant behave differently from the socket ones?
 

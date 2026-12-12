@@ -1,1 +1,2 @@
-{"timestamp":1797066365,"pid":11613,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0]}
+{"timestamp":1797073378,"pid":8793,"syscall_count":152,"syscall_errors":3,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[147,3,1,0,1],"fsync_duration_histogram":[0,0,0,0,0]}
+{"timestamp":1797073379,"pid":8793,"syscall_count":0,"syscall_errors":0,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"fsync_duration_histogram":[0,0,0,0,0]}

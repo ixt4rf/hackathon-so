@@ -38,6 +38,8 @@ esac
 
 sudo=sudo
 [ "$(id -u)" -eq 0 ] && sudo=
+# Ask for the password now, not while the observer starts in the background.
+[ -z "$sudo" ] || sudo -v
 
 root=$(cd "$(dirname "$0")" && pwd)
 cd "$root"
@@ -48,29 +50,53 @@ out=$root/results/$workload-$ipc-$role.json
 mkdir -p "$root/results"
 
 pids=()
+log=$(mktemp)
 cleanup() {
 	kill "${pids[@]}" 2>/dev/null || true
+	# A paused process only acts on the kill once resumed.
+	kill -CONT "${pids[@]}" 2>/dev/null || true
 	wait 2>/dev/null || true
+	rm -f "$log"
 }
 trap cleanup EXIT
+
+# Start a workload binary; the observed one pauses itself before exec (same PID).
+start() {
+	if [ "$1" = "$role" ]; then
+		bash -c 'kill -STOP $$; exec "$0"' "$bin/$workload/$prefix-$ipc-$1" >/dev/null &
+	else
+		"$bin/$workload/$prefix-$ipc-$1" >/dev/null &
+	fi
+	pids+=("$!")
+}
+
+# Attach the observer to a paused process, then resume it.
+observe() {
+	$sudo "$bin/observer/observer" "$1" >"$out" 2>"$log" &
+	pids+=("$!")
+	for _ in $(seq 100); do
+		if grep -q Watching "$log"; then
+			kill -CONT "$1"
+			return
+		fi
+		sleep 0.1
+	done
+	cat "$log" >&2
+	echo "Observer did not attach" >&2
+	exit 1
+}
 
 # Workloads open their input files relative to the variant directory.
 cd "$root/$workload/$dir"
 
-"$bin/$workload/$prefix-$ipc-producer" >/dev/null &
+start producer
 producer=$!
-pids+=("$producer")
+[ "$role" = producer ] && observe "$producer"
 sleep 0.5
 
-"$bin/$workload/$prefix-$ipc-consumer" >/dev/null &
+start consumer
 consumer=$!
-pids+=("$consumer")
-
-target=$producer
-[ "$role" = consumer ] && target=$consumer
-
-$sudo "$bin/observer/observer" "$target" >"$out" &
-pids+=("$!")
+[ "$role" = consumer ] && observe "$consumer"
 
 wait "$consumer" "$producer" || true
 # Let the observer emit the last interval.
