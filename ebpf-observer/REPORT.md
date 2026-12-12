@@ -4,27 +4,38 @@
 
 | TODO | File | Task | Status |
 | ---- | ---- | ---- | ------ |
-| 1 | `observer/observer.bpf.c` | duration to histogram bucket | done, builds |
-| 2 | `observer/observer.bpf.c` | save timestamp on syscall entry | done, builds |
-| 3 | `observer/observer.bpf.c` | duration, histogram, errors on exit | done, builds |
-| 4 | `observer/observer.bpf.c` | clean up on thread exit | done, builds |
-| 5 | `observer/main.c` | difference between two samples | open |
-| 6 | `observer/main.c` | read and sum the per-CPU map | open |
+| 1 | `observer/observer.bpf.c` | duration to histogram bucket | done, tested |
+| 2 | `observer/observer.bpf.c` | save timestamp on syscall entry | done, tested |
+| 3 | `observer/observer.bpf.c` | duration, histogram, errors on exit | done, tested |
+| 4 | `observer/observer.bpf.c` | clean up on thread exit | done, loads |
+| 5 | `observer/main.c` | difference between two samples | done, tested |
+| 6 | `observer/main.c` | read and sum the per-CPU map | done, tested |
 
 ## Implementation
 
 - **TODO 1:** `duration_bucket()` returns 0-4 for `<10us`, `<100us`, `<1ms`, `<10ms`, `>=10ms`.
-  A value exactly on a limit goes into the next bucket. Compiled, not yet loaded into the kernel.
+  A value exactly on a limit goes into the next bucket.
 - **TODO 2:** `on_sys_enter` stores the entry time in `syscall_start`, keyed by `pid_tgid`, for the target process only.
-  A failed map update increments `start_failures`. Compiled, not yet loaded into the kernel.
+  A failed map update increments `start_failures`.
 - **TODO 3:** `on_sys_exit` computes the duration from the saved entry time, increments the histogram bucket and, for a negative return value, `errors`,
-  then deletes the entry. An exit with no saved entry counts as `unmatched_exits`. Compiled, not yet loaded into the kernel.
+  then deletes the entry. An exit with no saved entry counts as `unmatched_exits`.
 - **TODO 4:** `on_thread_exit` deletes the exiting thread's `syscall_start` entry, since `exit` never reaches `sys_exit`.
-  Compiled, not yet loaded into the kernel.
+- **TODO 5:** `stats_sub()` subtracts the previous reading field by field, so each line covers one interval.
+- **TODO 6:** `read_totals()` reads key 0 of the per-CPU map and sums all CPUs.
 - Brief comments are added only to code written for this solution, not to the provided support code.
 
 ## Runs
 
+- Test process (Python loop: one failing `stat`, then `sleep(0.01)`), observer attached by PID:
+  - The programs loaded and attached, and `start_failures` stayed 0.
+  - 150-226 syscalls per line, half of them errors: one `stat` and one sleep per loop iteration.
+  - The sleeps land in the `>=10ms` bucket, the `stat` calls almost all below 100 us.
+  - `unmatched_exits` was 1 in the first line only: the syscall already in progress at attach.
+  - Thread exit cleanup (TODO 4) is not exercised by this single-threaded test.
+
+  ```json
+  {"timestamp":1797065095,"pid":17728,"syscall_count":174,"syscall_errors":87,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[75,11,1,0,87]}
+  ```
 - `./run.sh cpu-intensive shm consumer` (before the TODOs were filled in):
   - All sampled counters were 0, as expected from the stubs. Not usable for the analysis.
   - The consumer processed about 320 of 50000 values per second.
