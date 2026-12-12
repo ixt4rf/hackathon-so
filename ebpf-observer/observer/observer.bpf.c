@@ -36,7 +36,7 @@ static __always_inline struct syscall_stats *this_cpu_stats(void)
 	return bpf_map_lookup_elem(&stats, &zero);
 }
 
-// todo 1
+/* TODO 1: map a syscall duration to its histogram bucket (0-4). */
 static __always_inline __u32 duration_bucket(__u64 ns)
 {
 	/* Return the first bucket whose upper limit is above ns. */
@@ -51,7 +51,7 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 	return 4;
 }
 
-//todo 2
+/* TODO 2: on syscall entry, save the start time of the target's thread. */
 SEC("tracepoint/raw_syscalls/sys_enter")
 int on_sys_enter(void *ctx)
 {
@@ -72,7 +72,7 @@ int on_sys_enter(void *ctx)
 	return 0;
 }
 
-//todo 3
+/* TODO 3: on syscall exit, count the duration in the histogram and count errors. */
 SEC("tracepoint/raw_syscalls/sys_exit")
 int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 {
@@ -100,8 +100,7 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	return 0;
 }
 
-
-//todo 4
+/* TODO 4: when a target thread exits, drop its saved start time. */
 SEC("tracepoint/sched/sched_process_exit")
 int on_thread_exit(void *ctx)
 {

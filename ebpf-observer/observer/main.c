@@ -49,6 +49,7 @@ static void stats_add(struct syscall_stats *dst,
 	dst->start_failures += src->start_failures;
 }
 
+/* TODO 5: turn two cumulative readings into the counts for one interval. */
 static void stats_sub(struct syscall_stats *dst,
 			  const struct syscall_stats *src)
 {
@@ -63,6 +64,7 @@ static void stats_sub(struct syscall_stats *dst,
 	dst->start_failures -= src->start_failures;
 }
 
+/* TODO 6: read the per-CPU stats map and sum all CPUs into total. */
 static int read_totals(const struct bpf_map *map, struct syscall_stats *percpu,
 			   int ncpus, struct syscall_stats *total)
 {
