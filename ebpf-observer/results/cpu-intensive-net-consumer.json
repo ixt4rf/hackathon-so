@@ -1,5 +1,4 @@
-{"timestamp":1797066863,"pid":15797,"syscall_count":3830,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[3795,35,0,0,0]}
-{"timestamp":1797066865,"pid":15797,"syscall_count":1447,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[1437,10,0,0,0]}
-{"timestamp":1797066868,"pid":15797,"syscall_count":2828,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[2822,6,0,0,0]}
-{"timestamp":1797066870,"pid":15797,"syscall_count":1811,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[1801,9,1,0,0]}
-{"timestamp":1797066871,"pid":15797,"syscall_count":78,"syscall_errors":1,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[75,3,0,0,0]}
+{"timestamp":1797077031,"pid":24795,"cpu_time_ms":1625,"cpu_percent":94.8,"rss_bytes":1368064,"context_switches":6,"syscall_count":1564,"syscall_errors":1,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[1538,23,2,1,0],"fsync_duration_histogram":[0,0,0,0,0]}
+{"timestamp":1797077040,"pid":24795,"cpu_time_ms":10275,"cpu_percent":99.9,"rss_bytes":1368064,"context_switches":11,"syscall_count":7465,"syscall_errors":0,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[7417,48,0,0,0],"fsync_duration_histogram":[0,0,0,0,0]}
+{"timestamp":1797077041,"pid":24795,"cpu_time_ms":11419,"cpu_percent":99.2,"rss_bytes":1368064,"context_switches":17,"syscall_count":1013,"syscall_errors":1,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[1008,5,0,0,0],"fsync_duration_histogram":[0,0,0,0,0]}
+{"timestamp":1797077042,"pid":24795,"cpu_time_ms":11419,"cpu_percent":0.0,"rss_bytes":1368064,"context_switches":0,"syscall_count":0,"syscall_errors":0,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"fsync_duration_histogram":[0,0,0,0,0]}
