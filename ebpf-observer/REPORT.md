@@ -1,50 +1,53 @@
 # eBPF Observer Report
 
-## How to build and run
+## Running it
 
-In the course VM, from `ebpf-observer/` (toolchain setup: see `README.md` here):
+Everything happens in the course VM, from `ebpf-observer/` (the toolchain setup is in this folder's `README.md`):
 
 ```console
-./run_all.sh                                    # compile, run all 18 combinations, draw the charts
-./run.sh <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer]   # or one combination
+./run_all.sh                                    # build, run all 18 combinations, draw the charts
+./run.sh <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer]   # or just one
 ```
 
-Both compile everything with Bazel first. Each run observes one process and writes `results/<workload>-<ipc>-<role>.json`;
-`run_all.sh` then draws `results/plots/` (needs `python3-matplotlib`). The full set takes 10-15 minutes and asks for
-the `sudo` password at the start.
+Both build everything with Bazel first. Each run watches one process and writes
+`results/<workload>-<ipc>-<role>.json`, and `run_all.sh` draws the charts into `results/plots/` at the end (you need
+`python3-matplotlib` for that). The whole set takes 10-15 minutes and asks for the `sudo` password once, at the start.
 
-The data and charts this report is based on are kept in `report-artefacts/`, which neither script writes to.
-To replace them with a new run:
+The data and charts this report talks about live in `report-artefacts/`. Neither script writes there, so a new run won't
+overwrite them. If you do want to swap them for a fresh run:
 
 ```console
 cp results/*.json report-artefacts/results/
 ./plot_results.py report-artefacts/results report-artefacts/plots
 ```
 
-## Approach
+## How we went about it
 
-1. **Required core first:** the six TODOs, one at a time, building after each.
-2. **Known behaviour before real workloads:** each metric is checked against a small script whose behaviour we know,
-   for example 100 sleeps and 100 failing `stat` calls per second. A successful build is not a test.
-3. **Then collect data** and explain it from the measurements and the workload sources.
-4. **One question per extra metric:** which calls are slow (`fsync`), is the process computing or waiting (CPU time),
-   how much memory does it hold (RSS), how often does it lose the CPU (context switches), how long does it wait for a
-   CPU (runnable delay), which calls exactly (per-syscall breakdown), who wakes it up (`woken_by`), how long it is off a
-   CPU and why (off-CPU time), how much it reads and writes and where (I/O per file), and what the disk does meanwhile
-   (block I/O).
+1. **Required stuff first.** We did the six TODOs one at a time and built after each one.
+2. **Test on something boring before the real workloads.** Every metric got checked against a tiny script whose behaviour
+   we already knew, like "100 sleeps and 100 failing `stat` calls per second". If the observer couldn't get that right,
+   there was no point trusting it on anything else. A clean build doesn't mean it works.
+3. **Then collect data**, and explain it using the measurements plus the workload source code.
+4. **Every extra metric answers one question.** Which calls are slow (`fsync`)? Is the process computing or waiting (CPU
+   time)? How much memory does it hold (RSS)? How often does it lose the CPU (context switches)? How long does it wait to
+   get one back (runnable delay)? Which calls exactly (per-syscall breakdown)? Who wakes it up (`woken_by`)? How long is it
+   off a CPU, and why (off-CPU time)? What does it read and write, and where (I/O per file)? And what is the disk doing in
+   the meantime (block I/O)?
 
-The kernel programs and `main.c` never call each other; they only share BPF maps. The kernel side only timestamps and
-counts, and `main.c` does the arithmetic.
+One thing shaped the whole design: the kernel programs and `main.c` never call each other. They only share BPF maps. So
+the kernel side does as little as possible (take a timestamp, bump a counter), and `main.c` does all the maths.
 
-Problems met on the way:
+Things that bit us along the way:
 
-- `market-data` recorded nothing, because it ended before the observer attached. `run.sh` now starts the observed
-  process paused, attaches, then resumes it.
-- A thread alone on a CPU is rarely switched out, so CPU time lagged; `main.c` adds the time of threads still running.
-- `since = 0` instead of `*since = 0` compiled but would have inflated CPU time.
-- A thread's last switch-out happens after its exit cleanup, so off-CPU tracking first left one map entry behind per
-  exited thread; the switch-out of a dead thread is now skipped.
-- Long gaps between samples turned out to be pauses of the whole VM, not of the observer (see the limits of the runs).
+- `market-data` recorded nothing at first. It finished before the observer had even attached. Now `run.sh` starts the
+  process paused, attaches, and only then lets it go.
+- CPU time lagged behind reality, because a thread that has a CPU to itself barely ever gets switched out. `main.c` now
+  also adds the time of threads that are still running.
+- We wrote `since = 0` instead of `*since = 0`. It compiled fine, and would have quietly inflated CPU time.
+- A thread's very last switch-out happens *after* its exit cleanup, so off-CPU tracking left one stale map entry behind
+  for every thread that exited. We now skip the switch-out of a dead thread.
+- Some samples were minutes apart. That turned out to be the whole VM pausing, not the observer (more on that in the
+  limits of the runs).
 
 ## Progress
 
@@ -57,82 +60,99 @@ Problems met on the way:
 | 5 | `observer/main.c` | difference between two samples | done, tested |
 | 6 | `observer/main.c` | read and sum the per-CPU map | done, tested |
 
-## Implementation
+## What each TODO does
 
-- **TODO 1:** `duration_bucket()` returns 0-4 for `<10us`, `<100us`, `<1ms`, `<10ms`, `>=10ms`.
-  A value exactly on a limit goes into the next bucket.
-- **TODO 2:** `on_sys_enter` stores the entry time in `syscall_start`, keyed by `pid_tgid`, for the target process only.
-  A failed map update increments `start_failures`.
-- **TODO 3:** `on_sys_exit` computes the duration from the saved entry time, increments the histogram bucket and, for a negative return value, `errors`,
-  then deletes the entry. An exit with no saved entry counts as `unmatched_exits`.
-- **TODO 4:** `on_thread_exit` deletes the exiting thread's `syscall_start` entry, since `exit` never reaches `sys_exit`.
-- **TODO 5:** `stats_sub()` subtracts the previous reading field by field, so each line covers one interval.
-- **TODO 6:** `read_totals()` reads key 0 of the per-CPU map and sums all CPUs.
-- Brief comments are added only to code written for this solution, not to the provided support code.
+- **TODO 1:** `duration_bucket()` maps a duration to bucket 0-4: `<10us`, `<100us`, `<1ms`, `<10ms`, `>=10ms`. A value
+  exactly on a limit goes into the next bucket up.
+- **TODO 2:** `on_sys_enter` saves the entry time in `syscall_start`, keyed by `pid_tgid`, but only for the process we're
+  watching. If the map update fails, `start_failures` goes up.
+- **TODO 3:** `on_sys_exit` works out the duration from that saved time, bumps the right histogram bucket, counts an error
+  if the return value is negative, and deletes the entry. An exit with no saved entry counts as `unmatched_exits`.
+- **TODO 4:** `on_thread_exit` deletes the exiting thread's `syscall_start` entry, because `exit` never comes back
+  through `sys_exit`.
+- **TODO 5:** `stats_sub()` subtracts the previous reading field by field, so each line covers just its own second.
+- **TODO 6:** `read_totals()` reads key 0 of the per-CPU map and adds up every CPU's copy.
+- We only commented code we wrote ourselves, and left the provided support code as it was.
 
-## Beyond the TODOs — Counting `fsync()` calls
+## Beyond the TODOs: counting `fsync()` calls
 
-We added `fsync_count` to each JSON sample. It tells us how many `fsync()` calls finished during that interval. For example, if a sample shows `"syscall_count": 600` and `"fsync_count": 250`, then 250 of those 600 calls were file syncs.
+Every sample has an `fsync_count`: how many `fsync()` calls finished in that second. So if a sample says
+`"syscall_count": 600` and `"fsync_count": 250`, then 250 of those 600 calls were file syncs.
 
-This helps explain where the syscall activity comes from in the `io-intensive` workload. The shared-memory consumer syncs its log after each update, so we can see how much of its syscall activity comes from syncing the file. The duration histogram groups all syscall types together.
+This is handy for `io-intensive`, where the consumer syncs its log after every update. It shows how much of the syscall
+activity is just syncing the file, which the main duration histogram can't, since it lumps all syscalls together.
 
-### How long did those file syncs take?
+### How long did those syncs take?
 
-We added `fsync_duration_histogram` to show how long the `fsync()` calls took in each sample. For example, `[0, 0, 2, 6, 2]` means we saw 10 file syncs, and two took at least 10 ms. That helps us see whether file syncs are behind some of the slower calls in the I/O workload.
+`fsync_duration_histogram` gives the `fsync()` durations for each sample. `[0, 0, 2, 6, 2]`, for example, means 10 syncs,
+two of which took at least 10 ms. That tells us whether the syncs are behind the slow calls in the I/O workload.
 
-In the `io-intensive` runs below, each consumer made 10001 `fsync` calls, and 9997-10000 of them took 1-10 ms: they
-account for the whole 1-10 ms bucket. The syscall number used (74) is for x86-64 only, and `fdatasync` is not counted.
+They are. In the `io-intensive` runs below, each consumer made 10001 `fsync` calls, and 9997-10000 of them took 1-10 ms.
+That's the entire 1-10 ms bucket. Two catches: the syscall number we match (74) is x86-64 only, and `fdatasync` isn't
+counted.
 
 ## Bonus metrics: CPU time and RSS
 
-Tested with a process holding 200 MB, busy 0.5 s and asleep 0.5 s in a loop:
-`cpu_percent` stayed around 50, `cpu_time_ms` grew by about 500 per sample, and `rss_bytes` (220,049,408) was within 112 KiB of `ps` (215,000 KiB).
+We tested these with a process that holds 200 MB and loops: busy for 0.5 s, asleep for 0.5 s. `cpu_percent` sat around
+50, `cpu_time_ms` grew by about 500 per sample, and `rss_bytes` (220,049,408) came within 112 KiB of what `ps` said
+(215,000 KiB).
 
 ```json
 {"timestamp":1797074717,"pid":14352,"cpu_time_ms":861,"cpu_percent":50.2,"rss_bytes":220049408,"syscall_count":1,"syscall_errors":0,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,1],"fsync_duration_histogram":[0,0,0,0,0]}
 ```
 
-- `cpu_time_ms` (since attach) and `cpu_percent` (per interval, `CLOCK_MONOTONIC`): the `sched_switch` program adds each target slice when it ends.
-  At each sample, `main.c` also adds the time of target threads still on a CPU.
-- `rss_bytes`: file, anonymous and shared memory pages from `task->mm->rss_stat`, saved when a target thread is switched out.
-- Limits: a thread already running at attach counts from its next switch-in; RSS is 0 until the first switch-out and ignores per-CPU remainders.
+- `cpu_time_ms` (since attach) and `cpu_percent` (per second, using `CLOCK_MONOTONIC`): the `sched_switch` program adds
+  each time slice of the target when it ends. At each sample, `main.c` also adds the time of target threads still on a
+  CPU.
+- `rss_bytes`: file, anonymous and shared memory pages from `task->mm->rss_stat`, saved whenever a target thread is
+  switched out.
+- Limits: a thread that's already running when we attach only counts from its next switch-in. RSS stays 0 until the
+  first switch-out, and it ignores the small per-CPU remainders.
 
 ## Bonus metric: context switches
 
-`context_switches` counts, per interval, how often a target thread is switched off a CPU (in the `sched_switch` program).
-Tested with a process calling `sleep(0.01)` in a loop: about 90 switches per sample, matching `syscall_count`
-(one switch per sleep), with `cpu_percent` at 0.1-0.2. Not yet compared with `/proc/<pid>/status`.
+`context_switches` counts how often a target thread gets switched off a CPU each second (also in the `sched_switch`
+program). We tested it with a process calling `sleep(0.01)` in a loop: about 90 switches per sample, the same as its
+`syscall_count` (one switch per sleep), with `cpu_percent` at 0.1-0.2. We never compared it with `/proc/<pid>/status`,
+but it matches `perf stat` (see the comparison with standard tools below).
 
-Retest of the 200 MB busy/sleep process: `cpu_percent` 45-50, `cpu_time_ms` +500 per sample, `rss_bytes` 220,123,136,
-1-3 switches per sample. CPU time and RSS still work with the context switch change.
+We also re-ran the 200 MB busy/sleep test after adding this: `cpu_percent` 45-50, `cpu_time_ms` +500 per sample,
+`rss_bytes` 220,123,136 and 1-3 switches per sample. So CPU time and RSS still worked.
 
 ## Extra: who is the process waiting for?
 
-`woken_by` lists, per interval, who woke the target's threads (`sched_waking`). The program runs in the waker's context, so
-`current` is the waker. `via` is `task` (a process), `softirq` (on top of a process that may be unrelated) or `interrupt`
-(timer, disk, ...: no process named). `wakeups_lost` counts wake-ups that did not fit in the map (256 wakers).
-The interrupt check reads `__preempt_count` and works on x86 only; elsewhere interrupts would be blamed on the running process.
-Tested with a parent writing to a pipe every 10 ms and its child reading: the reader was woken by the writer's PID
+`woken_by` lists who woke the target's threads in each second, using `sched_waking`. The trick is that this program runs
+in the *waker's* context, so `current` is whoever did the waking. `via` says what kind of waker it was: `task` (a
+process), `softirq` (running on top of some process that may have nothing to do with it) or `interrupt` (a timer, the
+disk and so on, with no process to name). `wakeups_lost` counts wake-ups that didn't fit in the map, which holds 256
+wakers.
+
+The interrupt check reads `__preempt_count`, which only works on x86. Anywhere else, interrupts would get blamed on
+whatever process happened to be running.
+
+To test it, a parent wrote to a pipe every 10 ms and its child read from it. The reader was woken by the writer's PID
 (`via: task`, 89-99 per sample, matching its context switches), and the writer by `interrupt` (87-94, its `sleep` timer).
-`wakeups_lost` was 0. On the workloads it names the `io-intensive shm` consumer as the waker of the producer, and the
-ext4 journal thread as the waker of the `io-intensive` consumers (see the analysis). `softirq` entries are rare there.
+`wakeups_lost` stayed 0. On the real workloads it found that the `io-intensive shm` consumer wakes the producer, and that
+the ext4 journal thread wakes the `io-intensive` consumers (see the analysis). `softirq` hardly shows up there.
 
 ## Bonus metric: runnable delay
 
-`runnable_delay_ms` and `runnable_delay_histogram` (same five buckets as syscalls): the wait starts on `sched_wakeup`,
-`sched_wakeup_new` or when a running thread is preempted, and ends when the thread is switched in. Loads and reports on a
-real run; its distribution matches `runqlat` closely (see the comparison with standard tools). A comparison with `/proc/<pid>/schedstat` was tried and does
-not work for this: that file covers the main thread only, while the observer also counts other threads.
-Entries of a thread that exits while waiting are removed in `on_thread_exit`.
+`runnable_delay_ms` and `runnable_delay_histogram` (same five buckets as the syscalls) measure how long a thread waits
+for a CPU once it's ready to run. The wait starts on `sched_wakeup` or `sched_wakeup_new`, or when a running thread gets
+preempted, and it ends when the thread is switched back in. Its numbers match `runqlat` closely (see the comparison with
+standard tools). We also tried comparing it with `/proc/<pid>/schedstat`, but that doesn't work: that file only covers
+the main thread, and we count every thread. If a thread exits while it's still waiting, `on_thread_exit` cleans up its
+entry.
 
 ## Per-syscall breakdown
 
-`syscalls` lists number, name, count and total time per syscall in the interval (512 numbers; `syscalls_lost` counts
-overflow). Names are generated from the system headers at build time.
+`syscalls` lists, for each second, every syscall the process made: its number, name, count and total time. It handles up
+to 512 syscall numbers, and `syscalls_lost` counts anything that didn't fit. The names come from the system headers at
+build time.
 
-Run of `market-data unix consumer`: the per-syscall counts add up to `syscall_count` (142), with `syscalls_lost` 0.
-101 of them are `recvfrom`: one per update (100) plus one more, presumably the end of the stream. The rest are `execve`,
-library loading and setup. This measures what was inferred from the source before.
+On `market-data unix consumer`, the per-syscall counts add up to `syscall_count` (142) exactly, with `syscalls_lost` at
+0. 101 of them are `recvfrom`: one per update (100) plus one more, probably the end of the stream. The rest is `execve`,
+library loading and setup. Before this, we could only guess that from the source code. Now we measure it.
 
 ## More metrics: off-CPU time, migrations, page faults, I/O, block I/O, thread events
 
@@ -146,12 +166,14 @@ library loading and setup. This measures what was inferred from the source befor
 | `block_io_requests`, `block_io_requests_target`, `block_io_latency_histogram` | `block_rq_issue` to `block_rq_complete`, matched by request; counted for the whole device, and separately when issued from the target's own context |
 | event lines with `"event"`: `thread_start` or `thread_exit` | `sched_process_fork` (new thread of the target) and `sched_process_exit`, sent through a ring buffer as soon as they happen |
 
-The sampling loop now waits for fixed one-second deadlines instead of sleeping one second, so samples do not drift; after a
-stall it skips the missed seconds instead of printing them in a burst.
+We also changed the sampling loop. It now waits for fixed one-second deadlines instead of sleeping for a second each
+time, so samples don't slowly drift. If something stalls, it skips the seconds it missed instead of spitting them all
+out in a burst.
 
-Tested with a Python process that, once per loop, starts one thread, touches 64 MiB of new memory, writes 1 MiB to a file,
-`fsync`s it, reads it back and sleeps 0.5 s. Compared with the kernel's counters in `/proc/<pid>/stat`, `/proc/<pid>/sched`
-and `/proc/<pid>/io` read before and after (the `/proc` window was slightly longer: 16 loops against 15):
+To test all of this we wrote a Python process that, every loop, starts a thread, touches 64 MiB of new memory, writes
+1 MiB to a file, `fsync`s it, reads it back and sleeps 0.5 s. Then we compared the observer with the kernel's own
+counters in `/proc/<pid>/stat`, `/proc/<pid>/sched` and `/proc/<pid>/io`, read before and after. The `/proc` window was
+a bit longer, so it saw 16 loops where the observer saw 15:
 
 | Check | Observer | Kernel |
 | --- | --- | --- |
@@ -161,50 +183,53 @@ and `/proc/<pid>/io` read before and after (the `/proc` window was slightly long
 | Bytes read and written per loop | 1 MiB each | 1 MiB each |
 | Read and write calls per loop | 2 and 1 | 2 and 1 |
 
-`io_by_resource` named `data.bin` with 1 MiB written and read per loop, and there was one `thread_start` and one
-`thread_exit` line per loop. A thread's name in `thread_start` is often its parent's (`python3`), because programs rename a
-thread only after it starts; `thread_exit` has the final name. Off-CPU time and block latency have no matching kernel
-counter and were only checked for plausibility.
+`io_by_resource` correctly named `data.bin`, with 1 MiB written and read per loop, and we got one `thread_start` and one
+`thread_exit` line per loop. One quirk: `thread_start` often shows the parent's name (`python3`), because programs only
+rename a thread after it starts. `thread_exit` has the real name.
 
-## Observer overhead
+## How much does the observer slow things down?
 
-`sudo ./measure_overhead.py` times a syscall-heavy and a context-switch-heavy program, 5 runs each, with and without the
-observer, and prints the median slowdown.
+`sudo ./measure_overhead.py` times a syscall-heavy program and a context-switch-heavy program, 5 runs each, with and
+without the observer, and prints the median slowdown.
 
 | Workload | Alone (s) | Observed (s) | Slowdown |
 | --- | --- | --- | --- |
 | syscall-heavy (dd, 4 million calls) | 0.595 | 1.424 | +139.2% |
 | switch-heavy (pipe ping-pong, 100000 round trips) | 4.240 | 12.673 | +198.9% |
 
-- These are stress tests that do little besides entering the kernel, so they are close to the worst case.
-- `dd`: the extra 0.83 s over 4 million calls is about 0.2 us per syscall.
-- Ping-pong across CPUs: the extra 8.4 s is about 84 us per round trip, far more than 0.2 us per syscall explains.
-- Pinned to one CPU (`sudo taskset -c 0 ./measure_overhead.py`):
+- These two do almost nothing except go into the kernel, so they're close to the worst case.
+- `dd`: an extra 0.83 s over 4 million calls works out to about 0.2 us per syscall.
+- Ping-pong across CPUs: an extra 8.4 s is about 84 us per round trip. That's way more than 0.2 us per syscall can
+  explain.
+- So we pinned everything to one CPU (`sudo taskset -c 0 ./measure_overhead.py`):
 
-  | Workload | Alone (s) | Observed (s) | Slowdown |
-  | --- | --- | --- | --- |
-  | syscall-heavy (dd) | 0.601 | 1.432 | +138.3% |
-  | switch-heavy (ping-pong) | 0.296 | 0.389 | +31.4% |
+| Workload | Alone (s) | Observed (s) | Slowdown |
+| --- | --- | --- | --- |
+| syscall-heavy (dd) | 0.601 | 1.432 | +138.3% |
+| switch-heavy (ping-pong) | 0.296 | 0.389 | +31.4% |
 
-  The extra cost of ping-pong drops to about 0.9 us per round trip, while `dd` is unchanged. So the large figure above comes
-  with waking another CPU in this VM. The exact mechanism was not established.
-- On a course workload: `io-intensive unix` took 41.9 s and 40.7 s alone, and about 44 s (by its sample count) observed with all
-  metrics. One run each, so only a rough check: no large slowdown on this workload.
+  The extra cost of ping-pong drops to about 0.9 us per round trip, while `dd` doesn't change. So the huge number above
+  has to do with waking another CPU in this VM. We never figured out exactly why.
+- On a real course workload: `io-intensive unix` took 41.9 s and 40.7 s on its own, and about 44 s observed with every
+  metric on (judging by its sample count). That's one run each, so it's only a rough check, but there's no big slowdown.
 
-## Comparison with standard tools
+## Do the numbers match standard tools?
 
-`./compare_tools.sh [workload] [ipc] [role]` (default `io-intensive unix consumer`) runs one combination twice with the
-observer and standard tools attached to the same process from the paused start, and compares the totals:
+`./compare_tools.sh [workload] [ipc] [role]` (by default `io-intensive unix consumer`) runs one combination twice. Each
+time, the observer and some standard tools are attached to the same process from the paused start, and at the end it
+prints both sets of totals side by side:
 
-- **First pass:** `perf stat` (context switches, migrations, page faults), `runqlat` (waits for a CPU), `offcputime`
-  (off-CPU time) and `biolatency` (block requests and latency, whole disk), all from `libbpf-tools`. The bcc versions of
-  these tools compile against the kernel headers when they start, which fails on this VM's kernel 7.0 for `runqlat` and
-  `biolatency`; the `libbpf-tools` versions use the kernel's BTF type information instead, as the observer does.
-- **Second pass:** `strace -c` (syscall counts per name). It is a separate pass because `strace` slows the process a lot.
+- **First pass:** `perf stat` (context switches, migrations, page faults), plus `runqlat` (waits for a CPU),
+  `offcputime` (off-CPU time) and `biolatency` (block requests and latency, for the whole disk) from `libbpf-tools`. We
+  started with the bcc versions of those three, but bcc compiles against the kernel headers when it starts, and on this
+  VM's kernel 7.0 that fails for `runqlat` and `biolatency`. The `libbpf-tools` versions use the kernel's BTF type
+  information instead, the same way our observer does, and they work fine.
+- **Second pass:** `strace -c` (syscall counts per name). It gets its own pass because `strace` slows the process down a
+  lot, which would mess up the timing numbers.
 
-Raw outputs and `summary.txt` go to `results/compare/`, which is not submitted.
+The raw outputs and `summary.txt` go to `results/compare/`, which isn't part of the submission.
 
-Result on `io-intensive unix consumer` (2026-12-12), one run of each pass:
+Here's what we got on `io-intensive unix consumer` (2026-12-12, one run of each pass):
 
 | Metric | Observer | Tool | Difference | Tool |
 | --- | --- | --- | --- | --- |
@@ -218,43 +243,45 @@ Result on `io-intensive unix consumer` (2026-12-12), one run of each pass:
 | All syscalls | 30,110 | 30,110 | exact | `strace -c` |
 | Per syscall (10 most frequent) | `write` 10,066, `fsync` 10,001, `recvfrom` 10,001, ... | same | exact for all 10 | `strace -c` |
 
-Histograms, with the tools' power-of-2 bins counted in the observer bucket that contains their lower bound (approximate):
+The tools use power-of-2 bins for their histograms, so we counted each of their bins in the observer bucket that contains
+its lower bound. That makes this part only approximate:
 
 | Histogram | Observer `<10us` / `<100us` / `<1ms` / `<10ms` / `>=10ms` | Tool |
 | --- | --- | --- |
 | Runnable delay | 11,714 / 9,575 / 342 / 7 / 0 | 12,095 / 9,321 / 215 / 7 / 0 (`runqlat`) |
 | Block latency | 0 / 0 / 49,868 / 244 / 0 | 0 / 0 / 49,911 / 186 / 0 (`biolatency`) |
 
-The observer attaches a moment before the tools and is stopped after them, which plausibly explains the one extra event
-or millisecond. The histogram differences come from the bin edges: the tools' 8-15 us bin falls entirely into `<10us`
-here, and their 512-1023 us bin entirely into `<1ms`.
+The observer attaches a moment before the tools and is stopped a moment after them, which is probably where the one extra
+event or millisecond comes from. The histogram differences come from the bin edges: the tools' 8-15 us bin lands
+entirely in `<10us` here, and their 512-1023 us bin entirely in `<1ms`.
 
-## Plots
+## Charts
 
-`./plot_results.py [RESULTS_DIR [OUT_DIR]]` (needs `python3-matplotlib`) draws total syscalls per run, the share of
-syscalls by duration, metrics over time per workload (syscalls, `fsync`, CPU, RSS, context switches, runnable delay,
-off-CPU time, migrations, page faults, bytes read and written), and
-`summary.csv` with the top 5 syscalls per run. Metrics missing from the data are left out.
+`./plot_results.py [RESULTS_DIR [OUT_DIR]]` (needs `python3-matplotlib`) draws the total syscalls per run, the share of
+syscalls by duration, and how each metric changes over time for each workload (syscalls, `fsync`, CPU, RSS, context
+switches, runnable delay, off-CPU time, migrations, page faults, bytes read and written). It also writes `summary.csv`
+with the top 5 syscalls per run. Any metric that's missing from the data just gets left out.
 
-## Runs
+## The runs
 
-- `run.sh` now starts the observed process paused, attaches the observer, then resumes it, so short runs are not missed.
-  Counts include process startup (`exec`, dynamic loading). All the runs below use it.
-- Test process (Python loop: one failing `stat`, then `sleep(0.01)`), observer attached by PID:
-  - The programs loaded and attached, and `start_failures` stayed 0.
-  - 150-226 syscalls per line, half of them errors: one `stat` and one sleep per loop iteration.
-  - The sleeps land in the `>=10ms` bucket, the `stat` calls almost all below 100 us.
-  - `unmatched_exits` was 1 in the first line only: the syscall already in progress at attach.
-  - Thread exit cleanup (TODO 4) is not exercised by this single-threaded test.
+- `run.sh` starts the observed process paused, attaches the observer and then resumes it, so even very short runs get
+  caught. That means the counts include process startup (`exec`, dynamic loading). Every run below uses it.
+- First, a test process (a Python loop with one failing `stat` and then `sleep(0.01)`), with the observer attached by PID:
+  - Everything loaded and attached, and `start_failures` stayed 0.
+  - 150-226 syscalls per line, half of them errors: one `stat` and one sleep per loop.
+  - The sleeps land in the `>=10ms` bucket, and the `stat` calls almost all under 100 us.
+  - `unmatched_exits` was 1, only in the first line: the syscall that was already running when we attached.
+  - This test is single-threaded, so it doesn't exercise the thread exit cleanup (TODO 4).
 
   ```json
   {"timestamp":1797065095,"pid":17728,"syscall_count":174,"syscall_errors":87,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[75,11,1,0,87]}
   ```
-- All 18 combinations, run with `./run_all.sh` (2026-12-12, 4 CPUs), one run each, all with the paused start, so counts
-  include process startup (`execve`, library loading), which dominates the short `market-data` runs. Totals over all
-  samples of a run; columns after `errors` are the syscall duration buckets; `CPU s` is the last `cpu_time_ms`; `Wait ms`
-  is the total runnable delay. In every run `start_failures`, `syscalls_lost`, `wakeups_lost`, `io_resources_lost` and
-  `events_lost` were 0, the per-syscall counts add up exactly to `syscall_count`, and `rss_bytes` stayed under 2 MiB.
+- Then all 18 combinations, with `./run_all.sh` (2026-12-12, 4 CPUs), one run each. Because of the paused start, the
+  counts include process startup (`execve`, library loading), which is most of what the short `market-data` runs do. The
+  numbers are totals over all samples of a run. The columns after `errors` are the syscall duration buckets, `CPU s` is
+  the last `cpu_time_ms`, and `Wait ms` is the total runnable delay. In every single run, `start_failures`,
+  `syscalls_lost`, `wakeups_lost`, `io_resources_lost` and `events_lost` were all 0, the per-syscall counts added up
+  exactly to `syscall_count`, and `rss_bytes` stayed under 2 MiB.
 
 | Workload, IPC, role | Samples | Syscalls | Errors | <10us | <100us | <1ms | <10ms | >=10ms | fsync | Ctx switches | CPU s | Wait ms |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -277,7 +304,7 @@ off-CPU time, migrations, page faults, bytes read and written), and
 | market-data net consumer | 1 | 142 | 2 | 130 | 9 | 3 | 0 | 0 | 0 | 3 | 0.01 | 0.3 |
 | market-data net producer | 2 | 151 | 2 | 138 | 11 | 1 | 0 | 1 | 0 | 2 | 0.01 | 0.2 |
 
-Top 3 syscalls and main wakers per run (`run.sh` itself, which resumes the paused process once, is left out):
+The top 3 syscalls and the main wakers per run (we left out `run.sh` itself, which wakes the paused process once):
 
 | Workload, IPC, role | Top syscalls | Woken by |
 | --- | --- | --- |
@@ -300,8 +327,8 @@ Top 3 syscalls and main wakers per run (`run.sh` itself, which resumes the pause
 | market-data net consumer | `recvfrom` 101, `mmap` 8, `fstat` 3 | md-net-producer (softirq) 1 |
 | market-data net producer | `sendto` 100, `mmap` 8, `close` 5 | md-net-consumer (softirq) 1 |
 
-The newer metrics per run. `other` resources are mostly standard output, which `run.sh` sends to `/dev/null`. Block requests
-are for the whole disk (`all`) and those issued by the observed process itself (`own`):
+And the newer metrics per run. The `other` resources are mostly standard output, which `run.sh` sends to `/dev/null`. Block
+requests are counted for the whole disk (`all`) and for the ones the observed process sent itself (`own`):
 
 | Workload, IPC, role | Off-CPU s (blocked / runnable) | Migrations | Page faults | Read KiB | Written KiB | Top resources | Block requests (own / all) |
 | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -326,52 +353,55 @@ are for the whole disk (`all`) and those issued by the observed process itself (
 
 ### Limits of these runs
 
-- The `cpu-intensive` variants are not the same amount of work: `shm` computes 50000 values with batch 5000,
-  `unix` and `net` 10000 values with batch 3000.
-- Some samples in the `cpu-intensive shm` runs are far apart: up to 138 s in the consumer and 125 s in the producer.
-  The observer waits for fixed deadlines and skips missed ones, so such a gap means the observer itself did not run.
-  In some gaps the observed process used no CPU either, so most likely the whole VM was paused by the host, which matches
-  an earlier VM freeze. In the 138 s gap the observed process was credited with 138 s of CPU: a thread running when the VM
-  stops is counted as running throughout. So `CPU s` of these two runs is inflated. Values in such a sample cover the whole gap.
-- The disk was slower than in the previous set of runs: a consumer `fsync` took 4.1 ms on average, against 2.3 ms before,
-  so the `io-intensive` runs took 42-45 s instead of 24-26 s. Without the observer it took about 41 s too, so the observer
-  is not the cause.
-- Off-CPU time is counted when the wait ends. A wait that is still going on at the last sample is missing: the `net`
-  producers send everything at once and then wait until the end, so they show only 0.5 s off-CPU. A long wait ending
-  inside one sample shows as a spike (up to 1.7 s per sample for the `io-intensive unix` producer).
-- Which syscalls returned errors is not recorded per syscall.
+- The `cpu-intensive` variants don't do the same amount of work: `shm` computes 50000 values in batches of 5000, while
+  `unix` and `net` compute 10000 values in batches of 3000.
+- Some samples in the `cpu-intensive shm` runs are really far apart: up to 138 s in the consumer and 125 s in the
+  producer. The observer waits for fixed deadlines and skips any it missed, so a gap like that means the observer itself
+  didn't run at all. In some of these gaps the observed process didn't use any CPU either, so most likely the host paused
+  the whole VM (we'd already seen the VM freeze once before). In the 138 s gap, though, the process was credited with
+  138 s of CPU, because a thread that's running when the VM stops counts as running the whole time. So the `CPU s` of
+  these two runs is inflated, and a sample like that covers the whole gap. We can't fix the VM, so we just live with it.
+- The disk was slower this time than in our previous set of runs: a consumer `fsync` took 4.1 ms on average, against
+  2.3 ms before, so the `io-intensive` runs took 42-45 s instead of 24-26 s. It took about 41 s without the observer too,
+  so that's not on us.
+- Off-CPU time is counted when the wait *ends*. A wait that's still going at the last sample never shows up: the `net`
+  producers send everything at once and then wait until the end, so they only show 0.5 s off-CPU. And a long wait that
+  ends inside one sample shows up as a spike (up to 1.7 s in one sample for the `io-intensive unix` producer).
+- We don't record which syscall each error came from.
 
 ## Analysis
 
-Syscall names come from the per-syscall breakdown; *why* a program makes them comes from the workload sources.
+The syscall names come from the per-syscall breakdown. *Why* a program makes those calls comes from reading the workload
+source.
 
 ### 1. Which IPC mechanism makes the most system calls? Why?
 
 It depends on how the program uses it:
 
-- **`cpu-intensive`:** `net`, about 10040 per side: 10000 `sendto` on one side and 10001 `recvfrom` on the other, one per
-  value. `unix` sends in batches (10 `writev` and 10 `readv`, 51-57 calls in total), and `shm` makes only the 43 calls of
-  starting up.
+- **`cpu-intensive`:** `net` makes the most, about 10040 per side: 10000 `sendto` on one side and 10001 `recvfrom` on the
+  other, one per value. `unix` sends in batches (10 `writev` and 10 `readv`, 51-57 calls in total), and `shm` makes only
+  the 43 calls it needs to start up.
 - **`io-intensive`:** the `shm` consumer made the most (32749, against about 30110 for `unix` and `net`). All three
-  consumers make about 10000 `write` and 10001 `fsync`. The socket consumers add 10001-10003 `recvfrom`; the `shm`
-  consumer adds 12638 `futex` instead, to wait for and wake the producer.
-- **`market-data`:** 100 updates. The socket variants make 142-152 calls per side, `shm` only 43-48. The difference is
+  consumers make about 10000 `write` and 10001 `fsync`. The socket consumers add 10001-10003 `recvfrom` on top, and the
+  `shm` consumer adds 12638 `futex` calls instead, to wait for the producer and wake it up.
+- **`market-data`:** 100 updates. The socket versions make 142-152 calls per side, `shm` only 43-48. The difference is
   exactly the 100 `sendto` and 101 `recvfrom` (100 updates plus the end of the stream).
 
 ![Total syscalls per run](report-artefacts/plots/totals.png)
 
 ### 2. Why does the `shm` variant behave differently from the socket ones?
 
-With sockets every transfer is a syscall on each side. With `shm` the data moves through mapped memory and the kernel is
-needed only to wait:
+With sockets, every single transfer is a syscall on both sides. With `shm`, the data goes through shared memory, and the
+kernel only gets involved when someone has to wait:
 
-- `cpu-intensive` uses a mutex and the consumer polls in a loop, so it never needs the kernel: 43 syscalls, and almost
-  never off a CPU (0.08 s off-CPU against more than 100 s of CPU time; see the limits for why the CPU time is inflated).
-- `io-intensive` uses condition variables. The `shm` producer made 22631 `futex` calls and was woken by the consumer
-  12711 times, so it spends its time waiting for the consumer (about 9900 waits of 1-10 ms, one consumer `fsync` each,
-  42 s blocked in total).
-  The observer found this link by itself: no syscall names the other process, only `woken_by` does. The socket producers
-  hardly wait (19 and 60 context switches), because the socket buffers absorb their messages.
+- `cpu-intensive` uses a mutex, and the consumer just polls in a loop, so it never needs the kernel: 43 syscalls, and it's
+  almost never off a CPU (0.08 s off-CPU against over 100 s of CPU time; the limits above explain why that CPU time is
+  inflated).
+- `io-intensive` uses condition variables. The `shm` producer made 22631 `futex` calls and got woken by the consumer 12711
+  times, so it spends its life waiting for the consumer: about 9900 waits of 1-10 ms, one per consumer `fsync`, 42 s
+  blocked in total. The cool part is that the observer found this link on its own. No syscall says which process is on
+  the other side, only `woken_by` does. The socket producers barely wait at all (19 and 60 context switches), because the
+  socket buffers soak up their messages.
 
 ### 3. How does the histogram change between `cpu-intensive` and `io-intensive`?
 
@@ -381,22 +411,24 @@ needed only to wait:
 
 ![io-intensive over time](report-artefacts/plots/timeline-io-intensive.png)
 
-- **`cpu-intensive`:** the time is spent computing in user space (CPU at 100%). There are few syscalls (except `net`) and
-  almost all take under 10 us.
-- **`io-intensive`:** many syscalls, in two groups: short ones under 100 us, and about 10000 per consumer of 1-10 ms.
-  The `fsync` histogram shows these are the `fsync` calls: 9975-9986 of 10001 took 1-10 ms.
-  `woken_by` shows what each `fsync` waits for: every consumer was woken about 10000 times by `jbd2/sda2-8`, the ext4
-  journal thread, which commits the data to disk, plus 8600-9400 interrupts. The consumers mostly wait (CPU at most 12-19%,
-  about 2 context switches per message, about 38 s blocked off-CPU against 0.1 s waiting for a CPU).
-- Block I/O shows what the disk does meanwhile: about 50000 requests per `io-intensive` run, 5 per `fsync`. Only one of
-  the 5 (10002-10030 per run) is issued by the consumer itself; the others come from the journal thread. Each request
-  takes 0.1-10 ms, almost 90% under 1 ms, so an `fsync` (4.1 ms on average) is a chain of several disk requests.
-- The `unix` producer has 48 calls of 10 ms or more and was woken 48 times by the consumer: `sendto` blocking on a full
-  socket buffer until the consumer reads.
+- **`cpu-intensive`:** the time goes into computing in user space (CPU at 100%). There aren't many syscalls (except with
+  `net`), and nearly all of them take under 10 us.
+- **`io-intensive`:** lots of syscalls, in two groups: quick ones under 100 us, and about 10000 per consumer that take
+  1-10 ms. The `fsync` histogram shows those are the `fsync` calls: 9975-9986 of the 10001 took 1-10 ms. And `woken_by`
+  shows what each `fsync` is waiting for: every consumer was woken about 10000 times by `jbd2/sda2-8`, the ext4 journal
+  thread that actually commits the data to disk, plus 8600-9400 interrupts. The consumers spend most of their time
+  waiting: CPU at most 12-19%, about 2 context switches per message, and about 38 s blocked off-CPU against 0.1 s waiting
+  for a CPU.
+- Block I/O shows what the disk is doing meanwhile: about 50000 requests per `io-intensive` run, which is 5 per `fsync`.
+  Only one of those 5 (10002-10030 per run) comes from the consumer itself. The rest come from the journal thread. Each
+  request takes 0.1-10 ms, almost 90% of them under 1 ms, so a single `fsync` (4.1 ms on average) is really a chain of
+  several disk requests.
+- The `unix` producer has 48 calls of 10 ms or more, and the consumer woke it 48 times: that's `sendto` blocking on a full
+  socket buffer until the consumer catches up and reads.
 
 ## Project overview
 
-The repository root `README.md` describes the approach, the steps taken and the end state.
+The `README.md` at the repository root tells the story: our approach, the steps we took and where the project ended up.
 
 ## Use of LLMs
 
