@@ -121,7 +121,7 @@ ext4 journal thread as the waker of the `io-intensive` consumers (see the analys
 
 `runnable_delay_ms` and `runnable_delay_histogram` (same five buckets as syscalls): the wait starts on `sched_wakeup`,
 `sched_wakeup_new` or when a running thread is preempted, and ends when the thread is switched in. Loads and reports on a
-real run; not yet checked against a case with a known delay. A comparison with `/proc/<pid>/schedstat` was tried and does
+real run; its distribution matches `runqlat` closely (see the comparison with standard tools). A comparison with `/proc/<pid>/schedstat` was tried and does
 not work for this: that file covers the main thread only, while the observer also counts other threads.
 Entries of a thread that exits while waiting are removed in `on_thread_exit`.
 
@@ -190,6 +190,51 @@ observer, and prints the median slowdown.
   with waking another CPU in this VM. The exact mechanism was not established.
 - On a course workload: `io-intensive unix` took 41.9 s and 40.7 s alone, and about 44 s (by its sample count) observed with all
   metrics. One run each, so only a rough check: no large slowdown on this workload.
+
+## Comparison with standard tools
+
+`./compare_tools.sh [workload] [ipc] [role]` (default `io-intensive unix consumer`) runs one combination twice with the
+observer and standard tools attached to the same process from the paused start, and compares the totals:
+
+- **First pass:** `perf stat` (context switches, migrations, page faults), `runqlat` (waits for a CPU), `offcputime`
+  (off-CPU time) and `biolatency` (block requests and latency, whole disk). The bcc tools compile against the kernel headers
+  when they start; on this VM's kernel 7.0 that fails for `runqlat` and `biolatency`, so the script skips them.
+- **Second pass:** `strace -c` (syscall counts per name). It is a separate pass because `strace` slows the process a lot.
+
+Raw outputs and `summary.txt` go to `results/compare/`, which is not submitted.
+
+Result on `io-intensive unix consumer` (2026-12-12):
+
+| Metric | Observer | Tool | Difference | Tool |
+| --- | --- | --- | --- | --- |
+| Context switches | 19,672 | 19,670 | +0.0% | `perf stat` |
+| CPU migrations | 16 | 15 | +1 | `perf stat` |
+| Page faults | 69 | 68 | +1 | `perf stat` |
+| Major page faults | 0 | 0 | - | `perf stat` |
+| Off-CPU time | 22,938 ms | 22,907 ms | +0.1% | `offcputime` |
+| All syscalls | 30,110 | 30,110 | exact | `strace -c` |
+| Per syscall (10 most frequent) | `write` 10,066, `fsync` 10,001, `recvfrom` 10,001, ... | same | exact for all 10 | `strace -c` |
+
+The observer attaches a moment before the tools and is stopped after them, which plausibly explains the one or two extra
+events.
+
+`runqlat` and `biolatency` from bcc do not start on this kernel, so runnable delay and block latency were checked by hand
+with their `libbpf-tools` versions (`runqlat-libbpf`, `biolatency-libbpf`), which need no kernel headers, during a
+separate `./run.sh io-intensive unix consumer`. `biolatency` was started before the run and `runqlat` attached to the
+consumer a moment after it started, both stopped by hand after it ended. Tool bins are powers of 2, counted here in the
+observer bucket that contains their lower bound, so the bucket comparison is approximate:
+
+| Metric | Observer | Tool | Difference |
+| --- | --- | --- | --- |
+| Block requests (whole disk) | 50,157 | 50,620 (`biolatency`) | -0.9% |
+| Block latency `<1ms` / `<10ms` / `>=10ms` | 49,949 / 208 / 0 | 50,370 / 242 / 8 | about the same |
+| Waits for a CPU | 18,943 | 17,295 (`runqlat`) | -8.7% for the tool |
+| Runnable delay `<10us` / `<100us` / `<1ms` / `<10ms` | 84.6% / 14.3% / 1.1% / 0.03% | 87.2% / 12.1% / 0.7% / 0.03% | about the same |
+
+`biolatency` ran slightly longer than the observed process, so it saw a few more disk requests. `runqlat` started late, so it
+missed the first waits: about 730 per second, which would account for its 1,648 fewer if it attached about 2 s late. That
+was not measured. The share per bucket matches closely; the tool's 8-15 us bin falls entirely into `<10us` here, which
+explains part of the difference.
 
 ## Plots
 

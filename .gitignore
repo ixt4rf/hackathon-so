@@ -32,3 +32,5 @@ PRESENTATION_NOTES.pdf
 .claude/
 CLAUDE.md
 CLAUDE.local.md
+# Tool comparison runs (compare_tools.sh)
+ebpf-observer/results/compare/

@@ -160,13 +160,14 @@ about 38 s blocked against 0.1 s waiting for a CPU, so they wait for the disk, n
 | Plots and summary table | done; needs `python3-matplotlib` |
 | Per-syscall breakdown | done; counts add up exactly to `syscall_count` in all 18 runs |
 | Who woke the process (`woken_by`) | done, tested; interrupt detection is x86 only |
-| Runnable delay | reports on all runs; not yet checked against a known delay |
+| Runnable delay | done; distribution close to `runqlat` (one run, checked by hand) |
 | Observer overhead (`measure_overhead.py`) | measured on stress tests: 2.4x the run time for syscalls; context switching +31% on one CPU, 3x across CPUs; no large slowdown seen on `io-intensive` |
 | Page faults, CPU migrations, bytes read and written | done, tested: match the kernel's own counters |
 | I/O per file, socket or pipe (`io_by_resource`) | done, tested; read/write syscalls only (not `mmap`, `sendfile`) |
 | Thread start and exit events | done, tested |
-| Off-CPU time (blocked or runnable) | done; plausible, no kernel counter to compare; counted when the wait ends |
-| Block I/O latency | done; plausible, no kernel counter to compare; device-wide, plus requests the process issued itself |
+| Off-CPU time (blocked or runnable) | done; within 0.1% of `offcputime`; counted when the wait ends |
+| Cross-check with standard tools (`compare_tools.sh`) | context switches, migrations, page faults match `perf stat` within 1-2 events; syscall counts match `strace -c` exactly; block requests within 1% of `biolatency`, runnable delay distribution close to `runqlat` (both the `libbpf-tools` versions, checked by hand) |
+| Block I/O latency | done; within 1% of `biolatency` (one run, checked by hand); device-wide, plus requests the process issued itself |
 
 Each output line looks like this (a real line from `io-intensive shm producer`; thread start and exit events are separate
 lines with an `"event"` field):
