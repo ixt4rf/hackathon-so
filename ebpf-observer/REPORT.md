@@ -34,7 +34,15 @@ This helps explain where the syscall activity comes from in the `io-intensive` w
 
 We added `fsync_duration_histogram` to show how long the `fsync()` calls took in each sample. For example, `[0, 0, 2, 6, 2]` means we saw 10 file syncs, and two took at least 10 ms. That helps us see whether file syncs are behind some of the slower calls in the I/O workload.
 
-Status: merged and built. Not yet run; the result files below were recorded without these two fields.
+Measured with `./run.sh io-intensive shm consumer` after merging (19 samples, saved as `results/io-intensive-shm-consumer-fsync.json`). One sample:
+
+```json
+{"timestamp":1797071905,"pid":31717,"syscall_count":1596,"syscall_errors":0,"fsync_count":429,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[633,523,11,429,0],"fsync_duration_histogram":[0,0,0,429,0]}
+```
+
+Over the whole run: 7505 `fsync` calls out of 23772 syscalls. Their histogram is `[0, 0, 1, 7504, 0]`, against `[1916, 11606, 2746, 7504, 0]` for all syscalls,
+so `fsync` accounts for all 7504 calls in the 1-10 ms bucket.
+The run has about 7500 of the 10000 messages, probably because the observer attached late (`sudo` waited for a password). The other result files were recorded without the two `fsync` fields.
 The syscall number used (74) is for x86-64, and `fdatasync` is not counted.
 
 ## Runs
