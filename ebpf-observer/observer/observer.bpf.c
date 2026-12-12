@@ -81,6 +81,7 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 	__u64 id = bpf_get_current_pid_tgid();
 	struct syscall_stats *s;
 	__u64 *start;
+	__u32 bucket;
 
 	if (!is_target(id))
 		return 0;
@@ -95,13 +96,15 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 		return 0;
 	}
 
-	
-	/* Record the duration of this completed syscall in the overall histogram. */
-	s->duration_hist[duration_bucket(bpf_ktime_get_ns() - *start)]++;
+	/* Reuse one duration bucket for both histograms. */
+	bucket = duration_bucket(bpf_ktime_get_ns() - *start);
+	s->duration_hist[bucket]++;
 
-	/* Count completed fsync calls separately, including failures. */
-	if (ctx->id == X86_64_NR_FSYNC)
-    	s->fsync_count++;
+	/* Track completed fsync calls separately. */
+	if (ctx->id == X86_64_NR_FSYNC) {
+		s->fsync_count++;
+		s->fsync_duration_hist[bucket]++;
+	}
 
 	/* Count syscalls that returned a negative value. */
 	if (ctx->ret < 0)

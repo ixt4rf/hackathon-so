@@ -30,6 +30,10 @@ We added `fsync_count` to each JSON sample. It tells us how many `fsync()` calls
 
 This helps explain where the syscall activity comes from in the `io-intensive` workload. The shared-memory consumer syncs its log after each update, so we can see how much of its syscall activity comes from syncing the file. The duration histogram groups all syscall types together.
 
+### How long did those file syncs take?
+
+We added `fsync_duration_histogram` to show how long the `fsync()` calls took in each sample. For example, `[0, 0, 2, 6, 2]` means we saw 10 file syncs, and two took at least 10 ms. That helps us see whether file syncs are behind some of the slower calls in the I/O workload.
+
 ## Runs
 
 - Test process (Python loop: one failing `stat`, then `sleep(0.01)`), observer attached by PID:

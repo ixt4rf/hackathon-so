@@ -41,8 +41,11 @@ static void stats_add(struct syscall_stats *dst,
 {
 	int b;
 
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+	/* Merge both histograms across CPUs. */
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++) {
 		dst->duration_hist[b] += src->duration_hist[b];
+		dst->fsync_duration_hist[b] += src->fsync_duration_hist[b];
+	}
 
 	dst->errors += src->errors;
 	dst->fsync_count += src->fsync_count;
@@ -55,9 +58,11 @@ static void stats_sub(struct syscall_stats *dst,
 {
 	int b;
 
-	/* The kernel counters never reset: subtract the previous reading. */
-	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+	/* Subtract the previous reading from both histograms. */
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++) {
 		dst->duration_hist[b] -= src->duration_hist[b];
+		dst->fsync_duration_hist[b] -= src->fsync_duration_hist[b];
+	}
 
 	dst->errors -= src->errors;
 	/* Keep only fsync calls from this interval. */
@@ -106,6 +111,12 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 		printf("%s%llu", b ? "," : "",
 			   (unsigned long long)s->duration_hist[b]);
+
+	/* Print the fsync duration buckets for this interval. */
+	printf("],\"fsync_duration_histogram\":[");
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		printf("%s%llu", b ? "," : "",
+			   (unsigned long long)s->fsync_duration_hist[b]);
 	printf("]}\n");
 	fflush(stdout);
 }

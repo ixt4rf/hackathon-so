@@ -12,6 +12,8 @@ struct syscall_stats {
 	__u64 errors;
 	//Number of completed fsync calls:
 	 __u64 fsync_count; 
+	/* Completed fsync calls by duration bucket. */
+	__u64 fsync_duration_hist[SYSCALL_HIST_BUCKETS];
 	/* Exits without a recorded entry. */
 	__u64 unmatched_exits;
 	/* Entry timestamps that could not be stored. */
