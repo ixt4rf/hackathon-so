@@ -30,7 +30,10 @@ BUCKET_COLOR = ["#86b6ef", "#5598e7", "#2a78d6", "#1a5299", "#0d2f5e"]  # light 
 METRICS = [("syscall_count", "syscalls per sample", 1), ("fsync_count", "fsyncs per sample", 1),
            ("cpu_percent", "CPU %", 1), ("rss_bytes", "RSS (MiB)", 1 / 2**20),
            ("context_switches", "context switches per sample", 1),
-           ("runnable_delay_ms", "waiting for a CPU (ms per sample)", 1)]
+           ("runnable_delay_ms", "waiting for a CPU (ms per sample)", 1),
+           ("off_cpu_ms", "off-CPU (ms per sample)", 1), ("cpu_migrations", "CPU migrations per sample", 1),
+           ("page_faults", "page faults per sample", 1), ("write_bytes", "written (KiB per sample)", 1 / 1024),
+           ("read_bytes", "read (KiB per sample)", 1 / 1024)]
 
 
 def load():
@@ -42,6 +45,8 @@ def load():
             continue
         samples = []
         for line in path.read_text().splitlines():
+            if '"event"' in line:
+                continue  # thread start/exit, not a sample
             try:
                 samples.append(json.loads(line))
             except json.JSONDecodeError:

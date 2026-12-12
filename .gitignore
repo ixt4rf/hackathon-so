@@ -26,3 +26,9 @@ updates.log
 submission.zip
 # Local plots; the report uses report-artefacts/plots
 ebpf-observer/results/plots/
+# Presentation notes, not part of the submission
+PRESENTATION_NOTES.pdf
+# Claude Code files: never committed or packed
+.claude/
+CLAUDE.md
+CLAUDE.local.md

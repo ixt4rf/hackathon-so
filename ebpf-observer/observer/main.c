@@ -51,6 +51,10 @@ static void stats_add(struct syscall_stats *dst,
 		dst->duration_hist[b] += src->duration_hist[b];
 		dst->fsync_duration_hist[b] += src->fsync_duration_hist[b];
 		dst->runnable_delay_hist[b] += src->runnable_delay_hist[b];
+		dst->off_cpu_hist[b] += src->off_cpu_hist[b];
+		dst->page_fault_hist[b] += src->page_fault_hist[b];
+		dst->io_hist[b] += src->io_hist[b];
+		dst->block_hist[b] += src->block_hist[b];
 	}
 
 	dst->errors += src->errors;
@@ -60,6 +64,19 @@ static void stats_add(struct syscall_stats *dst,
 	dst->cpu_time_ns += src->cpu_time_ns;
 	dst->context_switches += src->context_switches;
 	dst->runnable_delay_ns += src->runnable_delay_ns;
+	dst->off_cpu_ns += src->off_cpu_ns;
+	dst->off_cpu_runnable_ns += src->off_cpu_runnable_ns;
+	dst->off_cpu_blocked_ns += src->off_cpu_blocked_ns;
+	dst->cpu_migrations += src->cpu_migrations;
+	dst->page_faults += src->page_faults;
+	dst->major_page_faults += src->major_page_faults;
+	dst->read_bytes += src->read_bytes;
+	dst->write_bytes += src->write_bytes;
+	dst->read_ops += src->read_ops;
+	dst->write_ops += src->write_ops;
+	dst->io_errors += src->io_errors;
+	dst->block_requests += src->block_requests;
+	dst->block_requests_target += src->block_requests_target;
 }
 
 /* TODO 5: turn two cumulative readings into the counts for one interval. */
@@ -74,6 +91,10 @@ static void stats_sub(struct syscall_stats *dst,
 		dst->duration_hist[b] -= src->duration_hist[b];
 		dst->fsync_duration_hist[b] -= src->fsync_duration_hist[b];
 		dst->runnable_delay_hist[b] -= src->runnable_delay_hist[b];
+		dst->off_cpu_hist[b] -= src->off_cpu_hist[b];
+		dst->page_fault_hist[b] -= src->page_fault_hist[b];
+		dst->io_hist[b] -= src->io_hist[b];
+		dst->block_hist[b] -= src->block_hist[b];
 	}
 
 	dst->errors -= src->errors;
@@ -83,6 +104,19 @@ static void stats_sub(struct syscall_stats *dst,
 	dst->start_failures -= src->start_failures;
 	dst->context_switches -= src->context_switches;
 	dst->runnable_delay_ns -= src->runnable_delay_ns;
+	dst->off_cpu_ns -= src->off_cpu_ns;
+	dst->off_cpu_runnable_ns -= src->off_cpu_runnable_ns;
+	dst->off_cpu_blocked_ns -= src->off_cpu_blocked_ns;
+	dst->cpu_migrations -= src->cpu_migrations;
+	dst->page_faults -= src->page_faults;
+	dst->major_page_faults -= src->major_page_faults;
+	dst->read_bytes -= src->read_bytes;
+	dst->write_bytes -= src->write_bytes;
+	dst->read_ops -= src->read_ops;
+	dst->write_ops -= src->write_ops;
+	dst->io_errors -= src->io_errors;
+	dst->block_requests -= src->block_requests;
+	dst->block_requests_target -= src->block_requests_target;
 }
 
 /* TODO 6: read the per-CPU stats map and sum all CPUs into total. */
@@ -136,11 +170,11 @@ static int add_running(const struct bpf_map *map, __u64 *since, int ncpus,
 }
 
 /* Process names are chosen by other programs: keep the JSON valid. */
-static void print_name(const char *name)
+static void print_name(const char *name, int len)
 {
 	int i;
 
-	for (i = 0; i < WAKER_NAME_LEN && name[i]; i++) {
+	for (i = 0; i < len && name[i]; i++) {
 		unsigned char c = name[i];
 
 		putchar(c < 32 || c > 126 || c == '"' || c == '\\' ? '?' : c);
@@ -163,7 +197,7 @@ static void print_wakers(const struct bpf_map *map)
 						    &count, sizeof(count), 0))
 			break;
 		printf("%s{\"pid\":%u,\"name\":\"", n ? "," : "", key.tgid);
-		print_name(key.name);
+		print_name(key.name, WAKER_NAME_LEN);
 		printf("\",\"via\":\"%s\",\"count\":%llu}",
 		       via[key.via <= VIA_INTERRUPT ? key.via : VIA_INTERRUPT],
 		       (unsigned long long)count);
@@ -193,6 +227,63 @@ static void print_syscalls(const struct bpf_map *map)
 	printf("]");
 }
 
+/* Print this interval's I/O per descriptor and remove it from the map. */
+static void print_io_resources(const struct bpf_map *map)
+{
+	static const char *const kind[] = {"other", "file", "socket", "pipe"};
+	struct io_totals info;
+	struct io_key key;
+	int n;
+
+	printf(",\"io_by_resource\":[");
+	for (n = 0; n < MAX_IO_RESOURCES; n++) {
+		if (bpf_map__get_next_key(map, NULL, &key, sizeof(key)) ||
+		    bpf_map__lookup_and_delete_elem(map, &key, sizeof(key),
+						    &info, sizeof(info), 0))
+			break;
+		printf("%s{\"fd\":%u,\"kind\":\"%s\",\"ino\":%llu,\"name\":\"",
+		       n ? "," : "", key.fd, kind[key.kind <= IO_PIPE ? key.kind : IO_OTHER],
+		       (unsigned long long)key.ino);
+		print_name(info.name, IO_NAME_LEN);
+		printf("\",\"read_bytes\":%llu,\"write_bytes\":%llu,"
+		       "\"read_operations\":%llu,\"write_operations\":%llu,"
+		       "\"errors\":%llu}",
+		       (unsigned long long)info.read_bytes,
+		       (unsigned long long)info.write_bytes,
+		       (unsigned long long)info.read_ops,
+		       (unsigned long long)info.write_ops,
+		       (unsigned long long)info.errors);
+	}
+	printf("]");
+}
+
+static void print_hist(const char *name, const __u64 *hist)
+{
+	int b;
+
+	printf(",\"%s\":[", name);
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		printf("%s%llu", b ? "," : "", (unsigned long long)hist[b]);
+	printf("]");
+}
+
+/* One thread start/exit per line; the "event" key tells it from a sample. */
+static int handle_event(void *ctx, void *data, size_t size)
+{
+	static const char *const type[] = {"thread_start", "thread_exit"};
+	const struct thread_event *e = data;
+
+	if (size < sizeof(*e))
+		return 0;
+	printf("{\"timestamp\":%lld,\"event\":\"%s\",\"pid\":%d,\"tid\":%u,\"name\":\"",
+	       (long long)time(NULL), type[e->type <= THREAD_EXIT ? e->type : THREAD_EXIT],
+	       *(pid_t *)ctx, e->tid);
+	print_name(e->comm, sizeof(e->comm));
+	printf("\"}\n");
+	fflush(stdout);
+	return 0;
+}
+
 static void print_sample(pid_t pid, const struct syscall_stats *s,
 			 __u64 cpu_ns, double cpu_percent, __u64 rss_bytes)
 {
@@ -214,6 +305,28 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 		printf("%s%llu", b ? "," : "",
 		       (unsigned long long)s->runnable_delay_hist[b]);
 	printf("]");
+	printf(",\"off_cpu_ms\":%.3f", s->off_cpu_ns / 1e6);
+	printf(",\"off_cpu_runnable_ms\":%.3f", s->off_cpu_runnable_ns / 1e6);
+	printf(",\"off_cpu_blocked_ms\":%.3f", s->off_cpu_blocked_ns / 1e6);
+	print_hist("off_cpu_histogram", s->off_cpu_hist);
+	printf(",\"cpu_migrations\":%llu", (unsigned long long)s->cpu_migrations);
+	printf(",\"page_faults\":%llu", (unsigned long long)s->page_faults);
+	printf(",\"minor_page_faults\":%llu",
+	       (unsigned long long)(s->page_faults - s->major_page_faults));
+	printf(",\"major_page_faults\":%llu",
+	       (unsigned long long)s->major_page_faults);
+	print_hist("page_fault_duration_histogram", s->page_fault_hist);
+	printf(",\"read_bytes\":%llu", (unsigned long long)s->read_bytes);
+	printf(",\"write_bytes\":%llu", (unsigned long long)s->write_bytes);
+	printf(",\"read_operations\":%llu", (unsigned long long)s->read_ops);
+	printf(",\"write_operations\":%llu", (unsigned long long)s->write_ops);
+	printf(",\"io_errors\":%llu", (unsigned long long)s->io_errors);
+	print_hist("io_duration_histogram", s->io_hist);
+	/* All processes, device level; the target's share is a lower bound. */
+	printf(",\"block_io_requests\":%llu", (unsigned long long)s->block_requests);
+	printf(",\"block_io_requests_target\":%llu",
+	       (unsigned long long)s->block_requests_target);
+	print_hist("block_io_latency_histogram", s->block_hist);
 	printf(",\"syscall_count\":%llu", calls);
 	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
 	/* Print the interval count as a JSON field. */
@@ -240,6 +353,8 @@ int main(int argc, char **argv)
 	struct syscall_stats prev = {0}, cur, delta;
 	struct syscall_stats *percpu = NULL;
 	struct observer_bpf *skel = NULL;
+	struct ring_buffer *rb = NULL;
+	__u64 start_ns, next_ns, k = 1;
 	__u64 cpu_ns, prev_cpu_ns = 0;
 	__u64 now, prev_ns;
 	__u64 *since = NULL;
@@ -284,13 +399,31 @@ int main(int argc, char **argv)
 		goto out;
 	}
 
+	rb = ring_buffer__new(bpf_map__fd(skel->maps.events), handle_event,
+			      &pid, NULL);
+	if (!rb) {
+		fprintf(stderr, "Failed to create ring buffer\n");
+		goto out;
+	}
+
 	signal(SIGINT, on_signal);
 	signal(SIGTERM, on_signal);
 	fprintf(stderr, "Watching PID %d; Ctrl-C to stop.\n", pid);
 
-	prev_ns = monotonic_ns();
+	prev_ns = start_ns = monotonic_ns();
 	while (!stopping) {
-		sleep(SAMPLE_INTERVAL_SEC);
+		/* Absolute deadlines, so samples don't drift; after a stall, skip the missed ones instead of catching up. */
+		do
+			next_ns = start_ns + k++ * SAMPLE_INTERVAL_SEC * 1000000000ULL;
+		while (next_ns <= monotonic_ns());
+		while (!stopping && (now = monotonic_ns()) < next_ns) {
+			err = ring_buffer__poll(rb, (next_ns - now + 999999) / 1000000);
+			if (err < 0 && err != -EINTR) {
+				fprintf(stderr, "Failed to poll events: %s\n",
+					strerror(-err));
+				goto out;
+			}
+		}
 		if (stopping)
 			break; /* don't emit a partial interval */
 
@@ -316,6 +449,11 @@ int main(int argc, char **argv)
 			     skel->bss->rss_pages * page_size);
 		print_wakers(skel->maps.wakers);
 		print_syscalls(skel->maps.syscalls);
+		print_io_resources(skel->maps.io_resources);
+		printf(",\"io_resources_lost\":%llu",
+		       (unsigned long long)skel->bss->io_resources_lost);
+		printf(",\"events_lost\":%llu",
+		       (unsigned long long)skel->bss->events_lost);
 		printf(",\"syscalls_lost\":%llu",
 		       (unsigned long long)skel->bss->syscalls_lost);
 		/* Total since attach: non-zero means woken_by is incomplete. */
@@ -328,6 +466,7 @@ int main(int argc, char **argv)
 	ret = 0;
 
 out:
+	ring_buffer__free(rb);
 	observer_bpf__destroy(skel);
 	free(percpu);
 	free(since);
