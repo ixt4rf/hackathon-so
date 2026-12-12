@@ -22,3 +22,7 @@ compile_commands.json
 
 # Workload output
 updates.log
+# Submission archive
+submission.zip
+# Local plots; the report uses report-artefacts/plots
+ebpf-observer/results/plots/

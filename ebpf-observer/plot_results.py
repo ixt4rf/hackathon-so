@@ -1,12 +1,16 @@
 #!/usr/bin/env python3
-"""Plot the observer output in results/*.json into results/plots/.
+"""Plot observer output (*.json) into charts and a summary table.
 
 Needs matplotlib:  sudo apt install python3-matplotlib
-Usage:             ./plot_results.py
+Usage:             ./plot_results.py [RESULTS_DIR [OUT_DIR]]
+Defaults:          results/ and results/plots/
+Report charts:     ./plot_results.py report-artefacts/results report-artefacts/plots
 """
 import csv
 import json
 import re
+import sys
+from collections import Counter
 from pathlib import Path
 
 import matplotlib
@@ -14,8 +18,8 @@ import matplotlib
 matplotlib.use("Agg")  # write files, no window needed
 import matplotlib.pyplot as plt
 
-RESULTS = Path(__file__).resolve().parent / "results"
-OUT = RESULTS / "plots"
+RESULTS = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parent / "results"
+OUT = Path(sys.argv[2]) if len(sys.argv) > 2 else RESULTS / "plots"
 NAME = re.compile(r"(market-data|cpu-intensive|io-intensive)-(shm|unix|net)-(consumer|producer)(?:-(.+))?")
 WORKLOADS = ["cpu-intensive", "io-intensive", "market-data"]
 IPC_COLOR = {"shm": "#257de0", "unix": "#f47230", "net": "#00b894"}
@@ -25,7 +29,8 @@ BUCKET_COLOR = ["#86b6ef", "#5598e7", "#2a78d6", "#1a5299", "#0d2f5e"]  # light 
 # (field, axis label, scale); a metric no run has is left out
 METRICS = [("syscall_count", "syscalls per sample", 1), ("fsync_count", "fsyncs per sample", 1),
            ("cpu_percent", "CPU %", 1), ("rss_bytes", "RSS (MiB)", 1 / 2**20),
-           ("context_switches", "context switches per sample", 1)]
+           ("context_switches", "context switches per sample", 1),
+           ("runnable_delay_ms", "waiting for a CPU (ms per sample)", 1)]
 
 
 def load():
@@ -123,16 +128,22 @@ def plot_timelines(groups):
 def write_table(runs):
     with open(OUT / "summary.csv", "w", newline="") as f:
         out = csv.writer(f)
-        out.writerow(["workload", "run", "samples", "syscalls", *BUCKETS])
+        out.writerow(["workload", "run", "samples", "syscalls", *BUCKETS, "top syscalls"])
         for r in runs:
-            out.writerow([r["workload"], r["label"], len(r["samples"]), r["total"], *r["hist"]])
+            # empty for runs recorded before the per-syscall breakdown existed
+            calls = Counter()
+            for s in r["samples"]:
+                for c in s.get("syscalls", []):
+                    calls[c["name"]] += c["count"]
+            top = " ".join(f"{name}:{count}" for name, count in calls.most_common(5))
+            out.writerow([r["workload"], r["label"], len(r["samples"]), r["total"], *r["hist"], top])
 
 
 def main():
     runs = load()
     if not runs:
         raise SystemExit(f"no usable results in {RESULTS}")
-    OUT.mkdir(exist_ok=True)
+    OUT.mkdir(parents=True, exist_ok=True)
     groups = by_workload(runs)
     plot_totals(groups)
     plot_durations(groups)

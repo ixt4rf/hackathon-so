@@ -1,0 +1,2 @@
+{"timestamp":1797076745,"pid":22723,"cpu_time_ms":2,"cpu_percent":0.3,"rss_bytes":1789952,"context_switches":104,"syscall_count":151,"syscall_errors":2,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[146,3,1,0,1],"fsync_duration_histogram":[0,0,0,0,0]}
+{"timestamp":1797076746,"pid":22723,"cpu_time_ms":2,"cpu_percent":0.0,"rss_bytes":1789952,"context_switches":0,"syscall_count":0,"syscall_errors":0,"fsync_count":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"fsync_duration_histogram":[0,0,0,0,0]}

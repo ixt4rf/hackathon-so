@@ -12,6 +12,11 @@
 #include "observer.h"
 #include "observer.skel.h"
 
+/* Generated at build time from the system headers; gaps stay NULL. */
+static const char *const syscall_names[MAX_SYSCALLS] = {
+#include "syscall_names.h"
+};
+
 #define SAMPLE_INTERVAL_SEC 1
 
 static volatile sig_atomic_t stopping;
@@ -45,6 +50,7 @@ static void stats_add(struct syscall_stats *dst,
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++) {
 		dst->duration_hist[b] += src->duration_hist[b];
 		dst->fsync_duration_hist[b] += src->fsync_duration_hist[b];
+		dst->runnable_delay_hist[b] += src->runnable_delay_hist[b];
 	}
 
 	dst->errors += src->errors;
@@ -53,6 +59,7 @@ static void stats_add(struct syscall_stats *dst,
 	dst->start_failures += src->start_failures;
 	dst->cpu_time_ns += src->cpu_time_ns;
 	dst->context_switches += src->context_switches;
+	dst->runnable_delay_ns += src->runnable_delay_ns;
 }
 
 /* TODO 5: turn two cumulative readings into the counts for one interval. */
@@ -66,6 +73,7 @@ static void stats_sub(struct syscall_stats *dst,
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++) {
 		dst->duration_hist[b] -= src->duration_hist[b];
 		dst->fsync_duration_hist[b] -= src->fsync_duration_hist[b];
+		dst->runnable_delay_hist[b] -= src->runnable_delay_hist[b];
 	}
 
 	dst->errors -= src->errors;
@@ -74,6 +82,7 @@ static void stats_sub(struct syscall_stats *dst,
 	dst->unmatched_exits -= src->unmatched_exits;
 	dst->start_failures -= src->start_failures;
 	dst->context_switches -= src->context_switches;
+	dst->runnable_delay_ns -= src->runnable_delay_ns;
 }
 
 /* TODO 6: read the per-CPU stats map and sum all CPUs into total. */
@@ -126,6 +135,64 @@ static int add_running(const struct bpf_map *map, __u64 *since, int ncpus,
 	return 0;
 }
 
+/* Process names are chosen by other programs: keep the JSON valid. */
+static void print_name(const char *name)
+{
+	int i;
+
+	for (i = 0; i < WAKER_NAME_LEN && name[i]; i++) {
+		unsigned char c = name[i];
+
+		putchar(c < 32 || c > 126 || c == '"' || c == '\\' ? '?' : c);
+	}
+}
+
+/* Print this interval's wakers and remove them from the map. */
+static void print_wakers(const struct bpf_map *map)
+{
+	static const char *const via[] = {"task", "softirq", "interrupt"};
+	struct waker_key key;
+	__u64 count;
+	int n;
+
+	printf(",\"woken_by\":[");
+	/* Bounded, in case new wakers keep arriving while we drain. */
+	for (n = 0; n < MAX_WAKERS; n++) {
+		if (bpf_map__get_next_key(map, NULL, &key, sizeof(key)) ||
+		    bpf_map__lookup_and_delete_elem(map, &key, sizeof(key),
+						    &count, sizeof(count), 0))
+			break;
+		printf("%s{\"pid\":%u,\"name\":\"", n ? "," : "", key.tgid);
+		print_name(key.name);
+		printf("\",\"via\":\"%s\",\"count\":%llu}",
+		       via[key.via <= VIA_INTERRUPT ? key.via : VIA_INTERRUPT],
+		       (unsigned long long)count);
+	}
+	printf("]");
+}
+
+/* Print this interval's syscalls by number and remove them from the map. */
+static void print_syscalls(const struct bpf_map *map)
+{
+	struct syscall_totals info;
+	const char *name;
+	__u32 nr;
+	int n;
+
+	printf(",\"syscalls\":[");
+	for (n = 0; n < MAX_SYSCALLS; n++) {
+		if (bpf_map__get_next_key(map, NULL, &nr, sizeof(nr)) ||
+		    bpf_map__lookup_and_delete_elem(map, &nr, sizeof(nr),
+						    &info, sizeof(info), 0))
+			break;
+		name = nr < MAX_SYSCALLS ? syscall_names[nr] : NULL;
+		printf("%s{\"nr\":%u,\"name\":\"%s\",\"count\":%llu,\"time_ms\":%.3f}",
+		       n ? "," : "", nr, name ? name : "?",
+		       (unsigned long long)info.count, info.total_ns / 1e6);
+	}
+	printf("]");
+}
+
 static void print_sample(pid_t pid, const struct syscall_stats *s,
 			 __u64 cpu_ns, double cpu_percent, __u64 rss_bytes)
 {
@@ -141,6 +208,12 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 	printf(",\"rss_bytes\":%llu", (unsigned long long)rss_bytes);
 	printf(",\"context_switches\":%llu",
 		   (unsigned long long)s->context_switches);
+	printf(",\"runnable_delay_ms\":%.3f", s->runnable_delay_ns / 1e6);
+	printf(",\"runnable_delay_histogram\":[");
+	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
+		printf("%s%llu", b ? "," : "",
+		       (unsigned long long)s->runnable_delay_hist[b]);
+	printf("]");
 	printf(",\"syscall_count\":%llu", calls);
 	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
 	/* Print the interval count as a JSON field. */
@@ -159,8 +232,7 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 		printf("%s%llu", b ? "," : "",
 			   (unsigned long long)s->fsync_duration_hist[b]);
-	printf("]}\n");
-	fflush(stdout);
+	printf("]");
 }
 
 int main(int argc, char **argv)
@@ -242,6 +314,14 @@ int main(int argc, char **argv)
 		print_sample(pid, &delta, cpu_ns,
 			     100.0 * (cpu_ns - prev_cpu_ns) / (now - prev_ns),
 			     skel->bss->rss_pages * page_size);
+		print_wakers(skel->maps.wakers);
+		print_syscalls(skel->maps.syscalls);
+		printf(",\"syscalls_lost\":%llu",
+		       (unsigned long long)skel->bss->syscalls_lost);
+		/* Total since attach: non-zero means woken_by is incomplete. */
+		printf(",\"wakeups_lost\":%llu}\n",
+		       (unsigned long long)skel->bss->wakeups_lost);
+		fflush(stdout);
 		prev_cpu_ns = cpu_ns;
 		prev_ns = now;
 	}

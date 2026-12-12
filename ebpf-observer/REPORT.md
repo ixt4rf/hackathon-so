@@ -1,5 +1,46 @@
 # eBPF Observer Report
 
+## How to build and run
+
+In the course VM, from `ebpf-observer/` (toolchain setup: see `README.md` here):
+
+```console
+./run_all.sh                                    # compile, run all 18 combinations, draw the charts
+./run.sh <market-data|cpu-intensive|io-intensive> <shm|unix|net> [consumer|producer]   # or one combination
+```
+
+Both compile everything with Bazel first. Each run observes one process and writes `results/<workload>-<ipc>-<role>.json`;
+`run_all.sh` then draws `results/plots/` (needs `python3-matplotlib`). The full set takes about 10 minutes and asks for
+the `sudo` password at the start.
+
+The data and charts this report is based on are kept in `report-artefacts/`, which neither script writes to.
+To replace them with a new run:
+
+```console
+cp results/*.json report-artefacts/results/
+./plot_results.py report-artefacts/results report-artefacts/plots
+```
+
+## Approach
+
+1. **Required core first:** the six TODOs, one at a time, building after each.
+2. **Known behaviour before real workloads:** each metric is checked against a small script whose behaviour we know,
+   for example 100 sleeps and 100 failing `stat` calls per second. A successful build is not a test.
+3. **Then collect data** and explain it from the measurements and the workload sources.
+4. **One question per extra metric:** which calls are slow (`fsync`), is the process computing or waiting (CPU time),
+   how much memory does it hold (RSS), how often does it lose the CPU (context switches), how long does it wait for a
+   CPU (runnable delay), which calls exactly (per-syscall breakdown), and who wakes it up (`woken_by`).
+
+The kernel programs and `main.c` never call each other; they only share BPF maps. The kernel side only timestamps and
+counts, and `main.c` does the arithmetic.
+
+Problems met on the way:
+
+- `market-data` recorded nothing, because it ended before the observer attached. `run.sh` now starts the observed
+  process paused, attaches, then resumes it.
+- A thread alone on a CPU is rarely switched out, so CPU time lagged; `main.c` adds the time of threads still running.
+- `since = 0` instead of `*since = 0` compiled but would have inflated CPU time.
+
 ## Progress
 
 | TODO | File | Task | Status |
@@ -34,16 +75,8 @@ This helps explain where the syscall activity comes from in the `io-intensive` w
 
 We added `fsync_duration_histogram` to show how long the `fsync()` calls took in each sample. For example, `[0, 0, 2, 6, 2]` means we saw 10 file syncs, and two took at least 10 ms. That helps us see whether file syncs are behind some of the slower calls in the I/O workload.
 
-Measured with `./run.sh io-intensive shm consumer` after merging (19 samples, saved as `results/io-intensive-shm-consumer-fsync.json`). One sample:
-
-```json
-{"timestamp":1797071905,"pid":31717,"syscall_count":1596,"syscall_errors":0,"fsync_count":429,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[633,523,11,429,0],"fsync_duration_histogram":[0,0,0,429,0]}
-```
-
-Over the whole run: 7505 `fsync` calls out of 23772 syscalls. Their histogram is `[0, 0, 1, 7504, 0]`, against `[1916, 11606, 2746, 7504, 0]` for all syscalls,
-so `fsync` accounts for all 7504 calls in the 1-10 ms bucket.
-The run has about 7500 of the 10000 messages, probably because the observer attached late (`sudo` waited for a password). The other result files were recorded without the two `fsync` fields.
-The syscall number used (74) is for x86-64, and `fdatasync` is not counted.
+In the `io-intensive` runs below, each consumer made 10001 `fsync` calls, and 9997-10000 of them took 1-10 ms: they
+account for the whole 1-10 ms bucket. The syscall number used (74) is for x86-64 only, and `fdatasync` is not counted.
 
 ## Bonus metrics: CPU time and RSS
 
@@ -68,10 +101,61 @@ Tested with a process calling `sleep(0.01)` in a loop: about 90 switches per sam
 Retest of the 200 MB busy/sleep process: `cpu_percent` 45-50, `cpu_time_ms` +500 per sample, `rss_bytes` 220,123,136,
 1-3 switches per sample. CPU time and RSS still work with the context switch change.
 
+## Extra: who is the process waiting for?
+
+`woken_by` lists, per interval, who woke the target's threads (`sched_waking`). The program runs in the waker's context, so
+`current` is the waker. `via` is `task` (a process), `softirq` (on top of a process that may be unrelated) or `interrupt`
+(timer, disk, ...: no process named). `wakeups_lost` counts wake-ups that did not fit in the map (256 wakers).
+The interrupt check reads `__preempt_count` and works on x86 only; elsewhere interrupts would be blamed on the running process.
+Tested with a parent writing to a pipe every 10 ms and its child reading: the reader was woken by the writer's PID
+(`via: task`, 89-99 per sample, matching its context switches), and the writer by `interrupt` (87-94, its `sleep` timer).
+`wakeups_lost` was 0. Not yet tested on the workloads; `softirq` entries have not been observed.
+
+## Bonus metric: runnable delay
+
+`runnable_delay_ms` and `runnable_delay_histogram` (same five buckets as syscalls): the wait starts on `sched_wakeup`,
+`sched_wakeup_new` or when a running thread is preempted, and ends when the thread is switched in. Loads and reports on a
+real run (2 waits, 9 us in total, `market-data unix consumer`); not yet checked against a case with a known delay.
+Entries of a thread that exits while waiting are removed in `on_thread_exit`.
+
+## Per-syscall breakdown
+
+`syscalls` lists number, name, count and total time per syscall in the interval (512 numbers; `syscalls_lost` counts
+overflow). Names are generated from the system headers at build time.
+
+Run of `market-data unix consumer`: the per-syscall counts add up to `syscall_count` (142), with `syscalls_lost` 0.
+101 of them are `recvfrom`: one per update (100) plus one more, presumably the end of the stream. The rest are `execve`,
+library loading and setup. This measures what was inferred from the source before.
+
+## Observer overhead
+
+`sudo ./measure_overhead.py` times a syscall-heavy and a context-switch-heavy program, 5 runs each, with and without the
+observer, and prints the median slowdown.
+
+| Workload | Alone (s) | Observed (s) | Slowdown |
+| --- | --- | --- | --- |
+| syscall-heavy (dd, 4 million calls) | 0.595 | 1.424 | +139.2% |
+| switch-heavy (pipe ping-pong, 100000 round trips) | 4.240 | 12.673 | +198.9% |
+
+- These are stress tests that do little besides entering the kernel, so they are close to the worst case.
+- `dd`: the extra 0.83 s over 4 million calls is about 0.2 us per syscall.
+- Ping-pong across CPUs: the extra 8.4 s is about 84 us per round trip, far more than 0.2 us per syscall explains.
+- Pinned to one CPU (`sudo taskset -c 0 ./measure_overhead.py`):
+
+  | Workload | Alone (s) | Observed (s) | Slowdown |
+  | --- | --- | --- | --- |
+  | syscall-heavy (dd) | 0.601 | 1.432 | +138.3% |
+  | switch-heavy (ping-pong) | 0.296 | 0.389 | +31.4% |
+
+  The extra cost of ping-pong drops to about 0.9 us per round trip, while `dd` is unchanged. So the large figure above comes
+  with waking another CPU in this VM. The exact mechanism was not established.
+- Overhead on the course workloads was not measured.
+
 ## Plots
 
-`./plot_results.py` draws `results/*.json` into `results/plots/` (needs `python3-matplotlib`): total syscalls,
-share by duration, metrics over time, and `summary.csv`.
+`./plot_results.py [RESULTS_DIR [OUT_DIR]]` (needs `python3-matplotlib`) draws total syscalls per run, the share of
+syscalls by duration, metrics over time per workload (syscalls, `fsync`, CPU, RSS, context switches, runnable delay), and
+`summary.csv` with the top 5 syscalls per run. Metrics missing from the data are left out.
 
 ## Runs
 
@@ -90,7 +174,8 @@ share by duration, metrics over time, and `summary.csv`.
 - All 18 `run.sh` combinations (2026-12-12, 4 CPUs), one run each, all with the paused start, so counts include process
   startup (`exec`, dynamic loading), which dominates the short `market-data` runs. Totals over all samples of a run;
   columns after `errors` are the histogram buckets; `CPU s` is the last `cpu_time_ms`. `start_failures` was 0 everywhere,
-  and `rss_bytes` stayed under 2 MiB.
+  and `rss_bytes` stayed under 2 MiB. These runs were recorded before runnable delay, the per-syscall breakdown and
+  `woken_by` existed.
 
 | Workload, IPC, role | Samples | Syscalls | Errors | <10us | <100us | <1ms | <10ms | >=10ms | fsync | Ctx switches | CPU s |
 | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- | --- |
@@ -118,11 +203,11 @@ share by duration, metrics over time, and `summary.csv`.
 - The `cpu-intensive` variants are not the same amount of work: `shm` computes 50000 values with batch 5000,
   `unix` and `net` 10000 values with batch 3000.
 - Some samples in `cpu-intensive shm` runs are up to 44 s apart instead of 1 s. Cause unknown; `io-intensive` runs were within 2 s.
-- `results/io-intensive-shm-consumer-fsync.json` is an older run, not included in this table, but it still appears in the plots.
 
 ## Analysis
 
-Explanations of which calls are made come from the workload sources: apart from `fsync`, the observer does not record syscall numbers.
+The runs in the table predate the per-syscall breakdown, so apart from `fsync`, which calls are made is inferred from the
+workload sources.
 
 ### 1. Which IPC mechanism makes the most system calls? Why?
 
@@ -136,6 +221,8 @@ It depends on how the program uses it:
 - **`market-data`:** 100 updates. The socket variants make 142-152 calls per side, `shm` only 43-48.
   The difference of about 100 matches one `send`/`recv` per update, while `shm` copies updates through memory.
 
+![Total syscalls per run](report-artefacts/plots/totals.png)
+
 ### 2. Why does the `shm` variant behave differently from the socket ones?
 
 With sockets every transfer goes through the kernel, so it is at least one syscall on each side (per message or per batch).
@@ -148,6 +235,12 @@ With `shm` the data is copied through mapped memory and the kernel is involved o
 
 ### 3. How does the histogram change between `cpu-intensive` and `io-intensive`?
 
+![Share of syscalls by duration](report-artefacts/plots/durations.png)
+
+![cpu-intensive over time](report-artefacts/plots/timeline-cpu-intensive.png)
+
+![io-intensive over time](report-artefacts/plots/timeline-io-intensive.png)
+
 - **`cpu-intensive`:** the time is spent computing in user space (CPU at 100%). There are few syscalls (except `net`) and
   almost all are below 100 us.
 - **`io-intensive`:** many syscalls, in two groups: short ones below 100 us, and about 10000 per consumer in the 1-10 ms bucket.
@@ -158,3 +251,23 @@ With `shm` the data is copied through mapped memory and the kernel is involved o
 ## Project overview
 
 The repository root `README.md` describes the approach, the steps taken and the end state.
+
+## Use of LLMs
+
+**Tools and models used:**
+ - Claude Code (Sonnet, Opus), Codex(6.2 Sol)
+
+**What we used it for:**
+ - Understanding the concept on which EPBF is based along with how it works.
+ - Help with syntax and documentation research
+ - Code writing for long repetitive tasks
+
+**Our train of thought when using it:**
+ - Used it for explanation of EBPF documentation, instead of manually researching.
+ - Used it to help organize tasks and their order
+
+**Where it was wrong or we changed its suggestions:**
+ - Without enough context, it suggested tasks that were too specific and do not bring enough value to the broader scope of the project 
+
+**What we learned:**
+ - How to analyze processes in order to develop fast and performant code

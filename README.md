@@ -76,11 +76,10 @@ against a process with known behaviour.
 ## Results
 
 One run of each of the 18 combinations on a 4-CPU VM. The charts are drawn by `ebpf-observer/plot_results.py`.
-The chart labelled `shm consumer (fsync)` is an older, extra run.
 
 ### Which IPC mechanism makes the most syscalls?
 
-![Total syscalls per run](ebpf-observer/results/plots/totals.png)
+![Total syscalls per run](ebpf-observer/report-artefacts/plots/totals.png)
 
 It depends on how the program uses it. In `cpu-intensive`, `net` makes one `send`/`recv` per value (about 10000), `unix`
 batches everything (51-57 calls) and `shm` needs almost none (43, mostly startup). In `market-data`, the socket variants
@@ -88,18 +87,18 @@ make about 100 calls more than `shm`, one per update, because `shm` copies updat
 
 ### How long do the syscalls take?
 
-![Share of syscalls by duration](ebpf-observer/results/plots/durations.png)
+![Share of syscalls by duration](ebpf-observer/report-artefacts/plots/durations.png)
 
 `io-intensive` consumers have a large group of 1-10 ms calls. The `fsync` histogram shows what they are: 9997-10000 of
 the 10001 `fsync` calls in each consumer took 1-10 ms.
 
 ### Computing or waiting?
 
-![cpu-intensive over time](ebpf-observer/results/plots/timeline-cpu-intensive.png)
+![cpu-intensive over time](ebpf-observer/report-artefacts/plots/timeline-cpu-intensive.png)
 
 `cpu-intensive` runs at 100% CPU with very few syscalls (except `net`). The `shm` consumer used about 100 s of CPU time.
 
-![io-intensive over time](ebpf-observer/results/plots/timeline-io-intensive.png)
+![io-intensive over time](ebpf-observer/report-artefacts/plots/timeline-io-intensive.png)
 
 `io-intensive` consumers peak at only 9-12% CPU and switch out about twice per message: they mostly wait for the disk.
 The `shm` producer switched out about 12000 times, against 55 or fewer for the socket producers, consistent with waiting
@@ -116,7 +115,9 @@ on a condition variable.
 | Context switches | done, tested |
 | `run.sh` with paused start, results for all 18 combinations | done |
 | Plots and summary table | done; needs `python3-matplotlib` |
-| Runnable delay, off-CPU time, migrations, page faults, I/O, block latency, thread events | not implemented |
+| Runnable delay, per-syscall breakdown, who woke the process (`woken_by`) | loads and reports; runnable delay not yet checked against a known delay |
+| Observer overhead (`measure_overhead.py`) | measured on stress tests: 2.4x the run time for syscalls; context switching +31% on one CPU, 3x across CPUs |
+| Off-CPU time, migrations, page faults, I/O, block latency, thread events | not implemented |
 
 Each output line looks like this:
 
@@ -131,7 +132,9 @@ Each output line looks like this:
 - Some samples in `cpu-intensive shm` runs are up to 44 s apart instead of 1 s. The cause is unknown; per-sample values
   across such a gap look like spikes.
 - The `cpu-intensive` variants do different amounts of work, so their totals are not directly comparable.
-- The observer's own overhead has not been measured.
+- The observer is expensive on kernel-heavy programs: about 0.2 us per syscall in `dd`, a pipe ping-pong took 31% longer on one
+  CPU and 3x as long across CPUs (the mechanism was not established).
+- The saved results and charts were recorded before runnable delay, `syscalls` and `woken_by` were added.
 
 ## Build and run
 
@@ -140,6 +143,7 @@ In the course VM, from `ebpf-observer/` (toolchain setup is in [its README](ebpf
 ```console
 bazel build //...
 sudo ./bazel-bin/observer/observer <PID>    # observe any process
-./run.sh io-intensive shm consumer          # run a workload and save results/
-./plot_results.py                           # redraw results/plots/
+./run_all.sh                                # compile, run all 18 combinations, plot into results/plots/
+./run.sh io-intensive shm consumer          # or one combination
+./plot_results.py report-artefacts/results report-artefacts/plots   # redraw the report charts
 ```
