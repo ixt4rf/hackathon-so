@@ -1,0 +1,24 @@
+# Bazel output symlinks
+bazel-*
+
+# Build outputs from manual builds
+*.o
+*.a
+*.so
+*.skel.h
+vmlinux.h
+core
+core.*
+
+# Editor, tooling and OS files
+*.swp
+*~
+.vscode/
+.idea/
+.cache/
+compile_commands.json
+.DS_Store
+.claude/settings.local.json
+
+# Workload output
+updates.log
