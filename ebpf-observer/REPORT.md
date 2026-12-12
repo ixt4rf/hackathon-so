@@ -59,6 +59,15 @@ Tested with a process holding 200 MB, busy 0.5 s and asleep 0.5 s in a loop:
 - `rss_bytes`: file, anonymous and shared memory pages from `task->mm->rss_stat`, saved when a target thread is switched out.
 - Limits: a thread already running at attach counts from its next switch-in; RSS is 0 until the first switch-out and ignores per-CPU remainders.
 
+## Bonus metric: context switches
+
+`context_switches` counts, per interval, how often a target thread is switched off a CPU (in the `sched_switch` program).
+Tested with a process calling `sleep(0.01)` in a loop: about 90 switches per sample, matching `syscall_count`
+(one switch per sleep), with `cpu_percent` at 0.1-0.2. Not yet compared with `/proc/<pid>/status`.
+
+Retest of the 200 MB busy/sleep process: `cpu_percent` 45-50, `cpu_time_ms` +500 per sample, `rss_bytes` 220,123,136,
+1-3 switches per sample. CPU time and RSS still work with the context switch change.
+
 ## Runs
 
 - `run.sh` now starts the observed process paused, attaches the observer, then resumes it, so short runs are not missed.

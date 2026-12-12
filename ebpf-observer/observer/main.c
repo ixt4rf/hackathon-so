@@ -52,6 +52,7 @@ static void stats_add(struct syscall_stats *dst,
 	dst->unmatched_exits += src->unmatched_exits;
 	dst->start_failures += src->start_failures;
 	dst->cpu_time_ns += src->cpu_time_ns;
+	dst->context_switches += src->context_switches;
 }
 
 /* TODO 5: turn two cumulative readings into the counts for one interval. */
@@ -72,6 +73,7 @@ static void stats_sub(struct syscall_stats *dst,
 	dst->fsync_count -= src->fsync_count;
 	dst->unmatched_exits -= src->unmatched_exits;
 	dst->start_failures -= src->start_failures;
+	dst->context_switches -= src->context_switches;
 }
 
 /* TODO 6: read the per-CPU stats map and sum all CPUs into total. */
@@ -137,6 +139,8 @@ static void print_sample(pid_t pid, const struct syscall_stats *s,
 	printf(",\"cpu_time_ms\":%llu", (unsigned long long)(cpu_ns / 1000000));
 	printf(",\"cpu_percent\":%.1f", cpu_percent);
 	printf(",\"rss_bytes\":%llu", (unsigned long long)rss_bytes);
+	printf(",\"context_switches\":%llu",
+		   (unsigned long long)s->context_switches);
 	printf(",\"syscall_count\":%llu", calls);
 	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
 	/* Print the interval count as a JSON field. */

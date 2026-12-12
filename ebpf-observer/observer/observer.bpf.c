@@ -6,7 +6,7 @@
 #define NSEC_PER_USEC 1000ULL
 #define NSEC_PER_MSEC 1000000ULL
 /* Numărul syscall-ului fsync pe Linux x86-64. */
-#define X86_64_NR_FSYNC 74 
+#define X86_64_NR_FSYNC 74
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
@@ -68,7 +68,7 @@ int on_sys_enter(void *ctx)
 		return 0;
 
 	/* Keyed by thread, so concurrent syscalls don't overwrite each other. */
-	
+
 	// current time since boot
 	now = bpf_ktime_get_ns();
 	// write time into bpf_map and check for failure
@@ -100,7 +100,7 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 		return 0;
 
 	/* No entry: the syscall began before attach, or saving it failed. */
-	
+
 	// syscall start time
 	start = bpf_map_lookup_elem(&syscall_start, &id);
 	if (!start) {
@@ -169,10 +169,16 @@ int BPF_PROG(on_sched_switch, bool preempt, struct task_struct *prev,
 	/* shortcut: a thread already running at attach counts from its next switch-in. */
 	if (*since)
 		s->cpu_time_ns += now - *since;
-	*since = next->tgid == target_tgid ? now : 0;
+	if (next->tgid == target_tgid) {
+		*since = now;
+	} else {
+		*since = 0;
+	}
 
 	if (prev->tgid != target_tgid)
 		return 0;
+	/* Counted before the mm check, so a thread's final switch is included. */
+	s->context_switches++;
 	/* An exiting thread has no mm: keep the last value. */
 	mm = prev->mm;
 	if (!mm)

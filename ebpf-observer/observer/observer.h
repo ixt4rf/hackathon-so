@@ -20,6 +20,8 @@ struct syscall_stats {
 	__u64 start_failures;
 	/* Time target threads spent on a CPU, up to their last switch-out. */
 	__u64 cpu_time_ns;
+	/* Times a target thread was switched off a CPU. */
+	__u64 context_switches;
 };
 
 #endif /* OBSERVER_H */
