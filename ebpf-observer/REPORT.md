@@ -204,37 +204,30 @@ observer and standard tools attached to the same process from the paused start, 
 
 Raw outputs and `summary.txt` go to `results/compare/`, which is not submitted.
 
-Result on `io-intensive unix consumer` (2026-12-12):
+Result on `io-intensive unix consumer` (2026-12-12), one run of each pass:
 
 | Metric | Observer | Tool | Difference | Tool |
 | --- | --- | --- | --- | --- |
-| Context switches | 19,672 | 19,670 | +0.0% | `perf stat` |
-| CPU migrations | 16 | 15 | +1 | `perf stat` |
+| Context switches | 21,638 | 21,637 | +1 | `perf stat` |
+| CPU migrations | 13 | 13 | exact | `perf stat` |
 | Page faults | 69 | 68 | +1 | `perf stat` |
 | Major page faults | 0 | 0 | - | `perf stat` |
-| Off-CPU time | 22,938 ms | 22,907 ms | +0.1% | `offcputime` |
+| Waits for a CPU | 21,638 | 21,638 | exact | `runqlat` |
+| Off-CPU time | 23,286 ms | 23,278 ms | +0.03% | `offcputime` |
+| Block requests (whole disk) | 50,112 | 50,097 | +0.03% | `biolatency` |
 | All syscalls | 30,110 | 30,110 | exact | `strace -c` |
 | Per syscall (10 most frequent) | `write` 10,066, `fsync` 10,001, `recvfrom` 10,001, ... | same | exact for all 10 | `strace -c` |
 
-The observer attaches a moment before the tools and is stopped after them, which plausibly explains the one or two extra
-events.
+Histograms, with the tools' power-of-2 bins counted in the observer bucket that contains their lower bound (approximate):
 
-Before the script used `libbpf-tools`, runnable delay and block latency were checked by hand with `runqlat-libbpf` and
-`biolatency-libbpf` during a separate `./run.sh io-intensive unix consumer`. `biolatency` was started before the run and `runqlat` attached to the
-consumer a moment after it started, both stopped by hand after it ended. Tool bins are powers of 2, counted here in the
-observer bucket that contains their lower bound, so the bucket comparison is approximate:
+| Histogram | Observer `<10us` / `<100us` / `<1ms` / `<10ms` / `>=10ms` | Tool |
+| --- | --- | --- |
+| Runnable delay | 11,714 / 9,575 / 342 / 7 / 0 | 12,095 / 9,321 / 215 / 7 / 0 (`runqlat`) |
+| Block latency | 0 / 0 / 49,868 / 244 / 0 | 0 / 0 / 49,911 / 186 / 0 (`biolatency`) |
 
-| Metric | Observer | Tool | Difference |
-| --- | --- | --- | --- |
-| Block requests (whole disk) | 50,157 | 50,620 (`biolatency`) | -0.9% |
-| Block latency `<1ms` / `<10ms` / `>=10ms` | 49,949 / 208 / 0 | 50,370 / 242 / 8 | about the same |
-| Waits for a CPU | 18,943 | 17,295 (`runqlat`) | -8.7% for the tool |
-| Runnable delay `<10us` / `<100us` / `<1ms` / `<10ms` | 84.6% / 14.3% / 1.1% / 0.03% | 87.2% / 12.1% / 0.7% / 0.03% | about the same |
-
-`biolatency` ran slightly longer than the observed process, so it saw a few more disk requests. `runqlat` started late, so it
-missed the first waits: about 730 per second, which would account for its 1,648 fewer if it attached about 2 s late. That
-was not measured. The share per bucket matches closely; the tool's 8-15 us bin falls entirely into `<10us` here, which
-explains part of the difference.
+The observer attaches a moment before the tools and is stopped after them, which plausibly explains the one extra event
+or millisecond. The histogram differences come from the bin edges: the tools' 8-15 us bin falls entirely into `<10us`
+here, and their 512-1023 us bin entirely into `<1ms`.
 
 ## Plots
 
