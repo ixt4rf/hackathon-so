@@ -45,6 +45,7 @@ static void stats_add(struct syscall_stats *dst,
 		dst->duration_hist[b] += src->duration_hist[b];
 
 	dst->errors += src->errors;
+	dst->fsync_count += src->fsync_count;
 	dst->unmatched_exits += src->unmatched_exits;
 	dst->start_failures += src->start_failures;
 }
@@ -59,6 +60,8 @@ static void stats_sub(struct syscall_stats *dst,
 		dst->duration_hist[b] -= src->duration_hist[b];
 
 	dst->errors -= src->errors;
+	/* Keep only fsync calls from this interval. */
+	dst->fsync_count -= src->fsync_count;
 	dst->unmatched_exits -= src->unmatched_exits;
 	dst->start_failures -= src->start_failures;
 }
@@ -93,6 +96,8 @@ static void print_sample(pid_t pid, const struct syscall_stats *s)
 	printf("{\"timestamp\":%lld,\"pid\":%d", (long long)time(NULL), pid);
 	printf(",\"syscall_count\":%llu", calls);
 	printf(",\"syscall_errors\":%llu", (unsigned long long)s->errors);
+	/* Print the interval count as a JSON field. */
+	printf(",\"fsync_count\":%llu", (unsigned long long)s->fsync_count);
 	printf(",\"unmatched_exits\":%llu",
 		   (unsigned long long)s->unmatched_exits);
 	printf(",\"start_failures\":%llu",

@@ -1,0 +1,5 @@
+# Bazel-generated workspace symlinks
+/ebpf-observer/bazel-bin
+/ebpf-observer/bazel-ebpf-observer
+/ebpf-observer/bazel-out
+/ebpf-observer/bazel-testlogs

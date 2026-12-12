@@ -4,6 +4,8 @@
 
 #define NSEC_PER_USEC 1000ULL
 #define NSEC_PER_MSEC 1000000ULL
+/* Numărul syscall-ului fsync pe Linux x86-64. */
+#define X86_64_NR_FSYNC 74 
 
 char LICENSE[] SEC("license") = "Dual BSD/GPL";
 
@@ -93,9 +95,19 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 		return 0;
 	}
 
+	
+	/* Record the duration of this completed syscall in the overall histogram. */
 	s->duration_hist[duration_bucket(bpf_ktime_get_ns() - *start)]++;
+
+	/* Count completed fsync calls separately, including failures. */
+	if (ctx->id == X86_64_NR_FSYNC)
+    	s->fsync_count++;
+
+	/* Count syscalls that returned a negative value. */
 	if (ctx->ret < 0)
-		s->errors++;
+    	s->errors++;
+
+	/* Remove this thread's saved start time now that the syscall is complete. */
 	bpf_map_delete_elem(&syscall_start, &id);
 	return 0;
 }
