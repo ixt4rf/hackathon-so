@@ -55,18 +55,25 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 SEC("tracepoint/raw_syscalls/sys_enter")
 int on_sys_enter(void *ctx)
 {
+	// id = (current_task->tgid << 32) | current_task->pid
 	__u64 id = bpf_get_current_pid_tgid();
 	struct syscall_stats *s;
 	__u64 now;
 
+	// check if process is observed one
 	if (!is_target(id))
 		return 0;
 
 	/* Keyed by thread, so concurrent syscalls don't overwrite each other. */
+	
+	// current time since boot
 	now = bpf_ktime_get_ns();
+	// write time into bpf_map and check for failure
 	if (bpf_map_update_elem(&syscall_start, &id, &now, BPF_ANY)) {
+		// syscall_stats for current cpu
 		s = this_cpu_stats();
 		if (s)
+			// count failed saves
 			s->start_failures++;
 	}
 	return 0;
@@ -76,10 +83,12 @@ int on_sys_enter(void *ctx)
 SEC("tracepoint/raw_syscalls/sys_exit")
 int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 {
+	// id = (current_task->tgid << 32) | current_task->pid
 	__u64 id = bpf_get_current_pid_tgid();
 	struct syscall_stats *s;
 	__u64 *start;
 
+	// check if process is observed one
 	if (!is_target(id))
 		return 0;
 	s = this_cpu_stats();
@@ -87,15 +96,22 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 		return 0;
 
 	/* No entry: the syscall began before attach, or saving it failed. */
+	
+	// syscall start time
 	start = bpf_map_lookup_elem(&syscall_start, &id);
 	if (!start) {
 		s->unmatched_exits++;
 		return 0;
 	}
 
+	// get corresponding duration bucket for elapsed time
 	s->duration_hist[duration_bucket(bpf_ktime_get_ns() - *start)]++;
+	
+	// count failed syscalls
 	if (ctx->ret < 0)
 		s->errors++;
+
+	// remove syscall on finish	
 	bpf_map_delete_elem(&syscall_start, &id);
 	return 0;
 }

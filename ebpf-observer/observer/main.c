@@ -55,6 +55,7 @@ static void stats_sub(struct syscall_stats *dst,
 {
 	int b;
 
+	// subtract each field between two syscall_stats structs to get interval reading
 	/* The kernel counters never reset: subtract the previous reading. */
 	for (b = 0; b < SYSCALL_HIST_BUCKETS; b++)
 		dst->duration_hist[b] -= src->duration_hist[b];
