@@ -197,8 +197,9 @@ observer, and prints the median slowdown.
 observer and standard tools attached to the same process from the paused start, and compares the totals:
 
 - **First pass:** `perf stat` (context switches, migrations, page faults), `runqlat` (waits for a CPU), `offcputime`
-  (off-CPU time) and `biolatency` (block requests and latency, whole disk). The bcc tools compile against the kernel headers
-  when they start; on this VM's kernel 7.0 that fails for `runqlat` and `biolatency`, so the script skips them.
+  (off-CPU time) and `biolatency` (block requests and latency, whole disk), all from `libbpf-tools`. The bcc versions of
+  these tools compile against the kernel headers when they start, which fails on this VM's kernel 7.0 for `runqlat` and
+  `biolatency`; the `libbpf-tools` versions use the kernel's BTF type information instead, as the observer does.
 - **Second pass:** `strace -c` (syscall counts per name). It is a separate pass because `strace` slows the process a lot.
 
 Raw outputs and `summary.txt` go to `results/compare/`, which is not submitted.
@@ -218,9 +219,8 @@ Result on `io-intensive unix consumer` (2026-12-12):
 The observer attaches a moment before the tools and is stopped after them, which plausibly explains the one or two extra
 events.
 
-`runqlat` and `biolatency` from bcc do not start on this kernel, so runnable delay and block latency were checked by hand
-with their `libbpf-tools` versions (`runqlat-libbpf`, `biolatency-libbpf`), which need no kernel headers, during a
-separate `./run.sh io-intensive unix consumer`. `biolatency` was started before the run and `runqlat` attached to the
+Before the script used `libbpf-tools`, runnable delay and block latency were checked by hand with `runqlat-libbpf` and
+`biolatency-libbpf` during a separate `./run.sh io-intensive unix consumer`. `biolatency` was started before the run and `runqlat` attached to the
 consumer a moment after it started, both stopped by hand after it ended. Tool bins are powers of 2, counted here in the
 observer bucket that contains their lower bound, so the bucket comparison is approximate:
 

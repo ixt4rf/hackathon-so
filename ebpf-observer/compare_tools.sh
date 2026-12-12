@@ -2,12 +2,12 @@
 # Usage: ./compare_tools.sh [workload] [ipc] [role]     (default: io-intensive unix consumer)
 # Runs one combination twice, each time with the observer and standard tools attached to the same process,
 # and compares their totals:
-#   pass 1: perf stat, plus runqlat, offcputime, biolatency where bcc works (little overhead: timing is comparable)
+#   pass 1: perf stat, runqlat, offcputime, biolatency from libbpf-tools (little overhead: timing is comparable)
 #   pass 2: strace -c (slows the process a lot, so only syscall counts are compared)
 # Output: results/compare/<workload>-<ipc>-<role>/ (raw tool outputs and summary.txt)
 
 set -euo pipefail
-# Job control: background jobs must not ignore SIGINT, which makes the bcc tools print their results.
+# Job control: background jobs must not ignore SIGINT, which makes the libbpf tools print their results.
 set -m
 
 workload=${1:-io-intensive}
@@ -31,8 +31,8 @@ consumer | producer) ;;
 *) echo "unknown role: $role" >&2; exit 1 ;;
 esac
 
-for tool in perf strace; do
-	command -v "$tool" >/dev/null || { echo "missing: $tool (apt install linux-tools-generic strace)" >&2; exit 1; }
+for tool in perf strace runqlat-libbpf offcputime-libbpf biolatency-libbpf; do
+	command -v "$tool" >/dev/null || { echo "missing: $tool (apt install linux-tools-generic strace libbpf-tools)" >&2; exit 1; }
 done
 
 sudo=sudo
@@ -84,17 +84,16 @@ attach() { # pass pid
 	if [ "$1" = pass1 ]; then
 		$sudo perf stat -x, -e context-switches,cpu-migrations,page-faults,major-faults -p "$2" -o "$out/perf.txt" &
 		tools+=("$!")
-		# bcc tools compile against kernel headers when they start, which fails on some kernels: skip those.
+		# libbpf-tools, not bcc: bcc compiles against kernel headers, which fails on kernel 7.0. A tool that fails is skipped.
 		local t pid
 		for t in runqlat offcputime biolatency; do
-			command -v "$t-bpfcc" >/dev/null || continue
 			if [ "$t" = biolatency ]; then
-				$sudo env PYTHONUNBUFFERED=1 biolatency-bpfcc >"$out/$t.txt" 2>&1 &
+				$sudo stdbuf -oL biolatency-libbpf >"$out/$t.txt" 2>&1 &
 			else
-				$sudo env PYTHONUNBUFFERED=1 "$t-bpfcc" -p "$2" >"$out/$t.txt" 2>&1 &
+				$sudo stdbuf -oL "$t-libbpf" -p "$2" >"$out/$t.txt" 2>&1 &
 			fi
 			pid=$!
-			# Unbuffered, or the ready line stays in Python's buffer; give up after 60 s.
+			# Line-buffered, or the ready line stays in the output buffer; give up after 60 s.
 			for _ in $(seq 600); do
 				kill -0 "$pid" 2>/dev/null && ! grep -q Tracing "$out/$t.txt" || break
 				sleep 0.1
@@ -161,7 +160,7 @@ def observer(name):
 
 
 def log2_hist(path):
-    """bcc histogram -> counts in the observer's buckets, by each bin's lower bound (approximate)."""
+    """Tool histogram -> counts in the observer's buckets, by each bin's lower bound (approximate)."""
     buckets = [0] * 5
     for lo, _, count in re.findall(r"^\s*(\d+) -> (\d+)\s*: (\d+)", path.read_text(), re.M):
         buckets[sum(int(lo) >= lim for lim in LIMITS_US)] += int(count)
@@ -197,12 +196,12 @@ def hist_row(what, ours, theirs, tool):
 
 total, hist, _ = observer("pass1")
 perf = perf_stat()
-print(f"Pass 1: timing next to perf and bcc tools\n{'':34} {'observer':>12} {'tool':>12} {'diff':>8}")
+print(f"Pass 1: timing next to perf and libbpf-tools\n{'':34} {'observer':>12} {'tool':>12} {'diff':>8}")
 row("context switches", total("context_switches"), perf.get("context-switches", 0), "perf stat")
 row("CPU migrations", total("cpu_migrations"), perf.get("cpu-migrations", 0), "perf stat")
 row("page faults", total("page_faults"), perf.get("page-faults", 0), "perf stat (also counts retried faults)")
 row("major page faults", total("major_page_faults"), perf.get("major-faults", 0), "perf stat")
-# The bcc tools are optional: a tool that failed to start has no output file.
+# A libbpf tool that failed to start has no output file.
 have = lambda t: (out / f"{t}.txt").exists()
 if have("runqlat"):
     rq = log2_hist(out / "runqlat.txt")
